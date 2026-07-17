@@ -1,0 +1,19 @@
+# Binaries and test executables
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+
+# Go workspace and coverage artifacts
+go.work
+go.work.sum
+*.out
+
+# Local build output
+/patchproof
+/bin/
+
+# macOS metadata
+.DS_Store
