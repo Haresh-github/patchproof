@@ -11,3 +11,5 @@ go run ./cmd/patchproof diff --repo /path/to/repository --base main --head featu
 ```
 
 The JSON output identifies added, modified, deleted, and renamed files. Renamed files include both `old_path` and `path`.
+
+PatchProof development has started.
