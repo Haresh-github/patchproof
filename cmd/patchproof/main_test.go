@@ -172,7 +172,7 @@ func TestVerifyCommandWritesEvidenceForPassingRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verify run: %v", err)
 	}
-	if !strings.Contains(stdout.String(), "\"schema_version\": \"1.1\"") {
+	if !strings.Contains(stdout.String(), "\"schema_version\": \"1.2\"") {
 		t.Fatalf("stdout = %q, want verification schema version", stdout.String())
 	}
 
@@ -187,8 +187,8 @@ func TestVerifyCommandWritesEvidenceForPassingRun(t *testing.T) {
 	if payload["status"] != "passed" {
 		t.Fatalf("status = %v, want passed", payload["status"])
 	}
-	if payload["schema_version"] != "1.1" {
-		t.Fatalf("schema_version = %v, want 1.1", payload["schema_version"])
+	if payload["schema_version"] != "1.2" {
+		t.Fatalf("schema_version = %v, want 1.2", payload["schema_version"])
 	}
 	if payload["verification"] == nil {
 		t.Fatal("verification object missing")
@@ -222,6 +222,44 @@ func TestVerifyCommandWritesEvidenceForFailedRun(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "\"status\": \"failed\"") {
 		t.Fatalf("evidence = %q, want failed status", string(data))
+	}
+}
+
+func TestVerifyCommandWritesEvidenceWithPolicy(t *testing.T) {
+	repo := newTestRepo(t)
+	base := git(t, repo, "rev-parse", "HEAD")
+	writeFile(t, repo, "main.go", "package main\n")
+	writeFile(t, repo, "util.go", "package main\n")
+	git(t, repo, "add", "main.go", "util.go")
+	git(t, repo, "commit", "-m", "head")
+	head := git(t, repo, "rev-parse", "HEAD")
+	outputPath := filepath.Join(t.TempDir(), "evidence.json")
+	policyPath := filepath.Join(t.TempDir(), "policy.json")
+	if err := os.WriteFile(policyPath, []byte(`{"schema_version":"1.0","max_changed_files":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	prev := runDockerVerification
+	runDockerVerification = func(ctx context.Context, cfg runner.Config) (runner.Result, error) {
+		return runner.Result{Status: "passed", ExitCode: 0, Stdout: "ok", Stderr: "", StartedAt: time.Now().UTC(), CompletedAt: time.Now().UTC(), Duration: "1s"}, nil
+	}
+	defer func() { runDockerVerification = prev }()
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	err := run([]string{"verify", "--repo", repo, "--base", base, "--head", head, "--image", "golang:1.26", "--command", "go test ./...", "--timeout", "1s", "--policy", policyPath, "--output", outputPath}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("expected policy failure")
+	}
+	data, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatalf("read evidence file: %v", err)
+	}
+	if !strings.Contains(string(data), "\"schema_version\": \"1.2\"") {
+		t.Fatalf("evidence = %q, want schema version 1.2", string(data))
+	}
+	if !strings.Contains(string(data), "\"status\": \"policy_failed\"") {
+		t.Fatalf("evidence = %q, want policy_failed status", string(data))
 	}
 }
 

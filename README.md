@@ -117,6 +117,72 @@ go run ./cmd/patchproof verify \
 
 If the command exits non-zero, the verification report still writes and the CLI exits with a non-zero status.
 
+### Policy checks
+
+The verify workflow can optionally evaluate deterministic policy checks from a JSON policy file:
+
+```sh
+go run ./cmd/patchproof verify \
+  --repo . \
+  --base HEAD~1 \
+  --head HEAD \
+  --image golang:1.26 \
+  --command "go test ./..." \
+  --timeout 2m \
+  --policy .patchproof/policy.example.json \
+  --output evidence.json
+```
+
+The policy file uses JSON and supports the following checks:
+
+- maximum changed-file count
+- denied path regular expressions
+- require a test-file change when source files change
+- require the Docker verification result to pass
+
+A sample policy file is available at [.patchproof/policy.example.json](.patchproof/policy.example.json).
+
+Example policy:
+
+```json
+{
+  "schema_version": "1.0",
+  "max_changed_files": 50,
+  "deny_path_regexes": [
+    "^\\.github/workflows/"
+  ],
+  "require_test_change": {
+    "enabled": true,
+    "source_path_regexes": [
+      "\\.go$"
+    ],
+    "test_path_regexes": [
+      "_test\\.go$"
+    ],
+    "severity": "warning"
+  },
+  "require_verification_passed": true
+}
+```
+
+Policy findings have a severity of `warning` or `error`. Warning findings are recorded in the evidence report and do not fail verification unless an error finding is present. Error findings cause the verification report status to become `policy_failed` and the CLI exits non-zero.
+
+### Policy failure example
+
+```sh
+go run ./cmd/patchproof verify \
+  --repo . \
+  --base HEAD~1 \
+  --head HEAD \
+  --image golang:1.26 \
+  --command "go test ./..." \
+  --timeout 2m \
+  --policy .patchproof/policy.example.json \
+  --output evidence.json
+```
+
+When a policy evaluation fails, PatchProof still writes the evidence JSON report and exits with a non-zero status.
+
 ### Evidence example
 
 ```json

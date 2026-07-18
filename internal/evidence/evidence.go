@@ -40,6 +40,22 @@ type Verification struct {
 	Status      string `json:"status"`
 }
 
+type PolicyFinding struct {
+	RuleID        string   `json:"rule_id"`
+	Severity      string   `json:"severity"`
+	Message       string   `json:"message"`
+	AffectedFiles []string `json:"affected_files"`
+}
+
+type Policy struct {
+	Status       string          `json:"status"`
+	PolicyFile   string          `json:"policy_file,omitempty"`
+	EvaluatedAt  string          `json:"evaluated_at"`
+	WarningCount int             `json:"warning_count"`
+	ErrorCount   int             `json:"error_count"`
+	Findings     []PolicyFinding `json:"findings,omitempty"`
+}
+
 type VerificationReport struct {
 	SchemaVersion string        `json:"schema_version"`
 	RunID         string        `json:"run_id"`
@@ -52,6 +68,7 @@ type VerificationReport struct {
 	HeadRevision  string        `json:"head_revision"`
 	ChangedFiles  []ChangedFile `json:"changed_files"`
 	Verification  Verification  `json:"verification"`
+	Policy        Policy        `json:"policy"`
 }
 
 func NewReport(repository, baseRevision, headRevision string, changedFiles []ChangedFile) Report {

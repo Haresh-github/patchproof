@@ -15,6 +15,7 @@ import (
 
 	"patchproof/internal/evidence"
 	"patchproof/internal/gitdiff"
+	"patchproof/internal/policy"
 	"patchproof/internal/runner"
 )
 
@@ -154,6 +155,7 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 	command := flags.String("command", "", "command to run inside the container")
 	timeout := flags.Duration("timeout", 2*time.Minute, "timeout for the container command")
 	output := flags.String("output", "", "path to write verification evidence JSON")
+	policyPath := flags.String("policy", "", "optional path to a JSON policy file")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -187,6 +189,17 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 	}
 	if err := validateRevision(*repo, *head, "head"); err != nil {
 		return err
+	}
+
+	var policyConfig policy.Config
+	var policyFile string
+	if strings.TrimSpace(*policyPath) != "" {
+		loadedPolicy, err := policy.LoadFile(*policyPath)
+		if err != nil {
+			return err
+		}
+		policyConfig = loadedPolicy
+		policyFile = *policyPath
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
@@ -229,8 +242,13 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		verificationCompletedAt = result.CompletedAt.UTC()
 	}
 
+	policyResult, policyErr := policyConfig.Evaluate(changedFilePaths(files), verificationStatus)
+	if policyErr != nil {
+		return policyErr
+	}
+
 	report := evidence.VerificationReport{
-		SchemaVersion: "1.1",
+		SchemaVersion: "1.2",
 		RunID:         evidence.NewRunID(),
 		CreatedAt:     verificationStartedAt.Format(time.RFC3339Nano),
 		CompletedAt:   verificationCompletedAt.Format(time.RFC3339Nano),
@@ -259,6 +277,17 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 	if result.Command != "" {
 		report.Verification.Command = result.Command
 	}
+	if policyResult.ErrorCount > 0 {
+		report.Status = "policy_failed"
+	}
+	report.Policy = evidence.Policy{
+		Status:       policyResult.Status,
+		PolicyFile:   policyFile,
+		EvaluatedAt:  policyResult.EvaluatedAt,
+		WarningCount: policyResult.WarningCount,
+		ErrorCount:   policyResult.ErrorCount,
+		Findings:     toEvidencePolicyFindings(policyResult.Findings),
+	}
 
 	if writeErr := evidence.WriteVerificationReport(*output, report); writeErr != nil {
 		return fmt.Errorf("write evidence report: %w", writeErr)
@@ -272,6 +301,9 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 
 	if runnerErr != nil {
 		return fmt.Errorf("verification runner error: %w", runnerErr)
+	}
+	if policyResult.ErrorCount > 0 {
+		return fmt.Errorf("verification policy failed")
 	}
 	if result.Status == "passed" {
 		return nil
@@ -347,10 +379,29 @@ func gitChangedFiles(repo, base, head string) ([]changedFile, error) {
 	return result, nil
 }
 
+func changedFilePaths(files []changedFile) []string {
+	paths := make([]string, 0, len(files)*2)
+	for _, file := range files {
+		paths = append(paths, file.Path)
+		if file.OldPath != "" {
+			paths = append(paths, file.OldPath)
+		}
+	}
+	return paths
+}
+
 func toEvidenceFiles(files []changedFile) []evidence.ChangedFile {
 	converted := make([]evidence.ChangedFile, 0, len(files))
 	for _, file := range files {
 		converted = append(converted, evidence.ChangedFile{Status: file.Status, Path: file.Path, OldPath: file.OldPath})
+	}
+	return converted
+}
+
+func toEvidencePolicyFindings(findings []policy.Finding) []evidence.PolicyFinding {
+	converted := make([]evidence.PolicyFinding, 0, len(findings))
+	for _, finding := range findings {
+		converted = append(converted, evidence.PolicyFinding{RuleID: finding.RuleID, Severity: finding.Severity, Message: finding.Message, AffectedFiles: finding.AffectedFiles})
 	}
 	return converted
 }
