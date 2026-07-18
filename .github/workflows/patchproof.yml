@@ -1,0 +1,89 @@
+name: PatchProof PR Check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  patchproof:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout pull request head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting
+        run: |
+          if [ -n "$(gofmt -l .)" ]; then
+            echo "gofmt check failed"
+            gofmt -l .
+            exit 1
+          fi
+
+      - name: Run Go vet
+        run: go vet ./...
+
+      - name: Run Go tests
+        run: go test ./...
+
+      - name: Build PatchProof CLI
+        run: go build -o bin/patchproof ./cmd/patchproof
+
+      - name: Run PatchProof verification
+        id: patchproof
+        continue-on-error: true
+        run: |
+          set +e
+          ./bin/patchproof verify \
+            --repo . \
+            --base "${{ github.event.pull_request.base.sha }}" \
+            --head "${{ github.event.pull_request.head.sha }}" \
+            --image golang:1.26 \
+            --command "go test ./..." \
+            --timeout 2m \
+            --policy .patchproof/ci-policy.json \
+            --output patchproof-evidence.json
+          patchproof_exit=$?
+          if [ "$patchproof_exit" -eq 0 ]; then
+            echo "patchproof_status=passed" >> "$GITHUB_OUTPUT"
+          else
+            echo "patchproof_status=failed" >> "$GITHUB_OUTPUT"
+          fi
+          echo "patchproof_exit=$patchproof_exit" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Upload PatchProof evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: patchproof-evidence-${{ github.event.pull_request.number }}
+          path: patchproof-evidence.json
+          retention-days: 7
+
+      - name: Summarize PatchProof results
+        if: always()
+        run: |
+          {
+            echo "## PatchProof PR summary"
+            echo
+            echo "- PatchProof result: ${{ steps.patchproof.outputs.patchproof_status }}"
+            echo "- Base commit: ${{ github.event.pull_request.base.sha }}"
+            echo "- Head commit: ${{ github.event.pull_request.head.sha }}"
+            echo "- Evidence artifact: patchproof-evidence-${{ github.event.pull_request.number }}"
+            echo "- Evidence file: patchproof-evidence.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail workflow on PatchProof errors
+        if: steps.patchproof.outputs.patchproof_exit != '0'
+        run: exit 1

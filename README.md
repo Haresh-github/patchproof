@@ -219,6 +219,14 @@ When a policy evaluation fails, PatchProof still writes the evidence JSON report
 
 Verification always runs against the exact requested head revision rather than against uncommitted changes in the current working tree.
 
+### GitHub pull-request workflow
+
+PatchProof includes a GitHub Actions workflow at [.github/workflows/patchproof.yml](.github/workflows/patchproof.yml) that runs on pull requests. The workflow checks out the pull request head commit, runs formatting, vetting, tests, and a CLI build, then runs PatchProof against the requested base and head revisions using Docker verification.
+
+When PatchProof finishes, the workflow always uploads the generated evidence file as an artifact named `patchproof-evidence-<pull-request-number>` and writes a concise summary to the GitHub Actions job summary. Policy failures are preserved in the evidence JSON and cause the workflow to fail after the artifact upload step so that the evidence remains available for inspection.
+
+The workflow is initially configured for Go repositories and uses the repository's Go version from [go.mod](go.mod). It is intentionally minimal and avoids write permissions, secrets, and extra integrations.
+
 ### Current security limitations
 
 - The container is isolated with a read-only root filesystem, dropped capabilities, and network access disabled.

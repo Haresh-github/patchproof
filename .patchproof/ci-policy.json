@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "max_changed_files": 80,
+  "deny_path_regexes": [],
+  "require_test_change": {
+    "enabled": true,
+    "source_path_regexes": [
+      "\\.go$"
+    ],
+    "test_path_regexes": [
+      "_test\\.go$"
+    ],
+    "severity": "warning"
+  },
+  "require_verification_passed": true
+}
