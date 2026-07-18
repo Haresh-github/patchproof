@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"patchproof/internal/evidence"
 )
 
 type changedFile struct {
@@ -47,6 +49,7 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 	repo := flags.String("repo", ".", "path to the Git repository")
 	base := flags.String("base", "", "base Git revision")
 	head := flags.String("head", "", "head Git revision")
+	output := flags.String("output", "", "optional path to write evidence JSON")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -64,7 +67,24 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
-	return encoder.Encode(diffResult{Files: files})
+	if err := encoder.Encode(diffResult{Files: files}); err != nil {
+		return err
+	}
+
+	if *output == "" {
+		return nil
+	}
+
+	changedFiles := make([]evidence.ChangedFile, 0, len(files))
+	for _, file := range files {
+		changedFiles = append(changedFiles, evidence.ChangedFile{Status: file.Status, Path: file.Path, OldPath: file.OldPath})
+	}
+
+	report := evidence.NewReport(*repo, *base, *head, changedFiles)
+	if err := evidence.WriteReport(*output, report); err != nil {
+		return fmt.Errorf("write evidence report: %w", err)
+	}
+	return nil
 }
 
 func gitChangedFiles(repo, base, head string) ([]changedFile, error) {
