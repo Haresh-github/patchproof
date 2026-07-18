@@ -436,6 +436,72 @@ When telemetry is enabled, the evidence report includes a `telemetry` object rec
 
 If the configured collector is unreachable, PatchProof prints a one-line warning to stderr, records `export_status: "export_failed"` in the evidence report, and otherwise completes the `verify` or `replay` run normally.
 
+## SARIF reporting and GitHub code scanning
+
+The `sarif` command converts an existing PatchProof evidence file's deterministic policy findings into a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) report that GitHub can display as code-scanning alerts on a pull request.
+
+```sh
+go run ./cmd/patchproof sarif \
+  --evidence evidence.json \
+  --output patchproof.sarif
+```
+
+Both `--evidence` and `--output` are required. The command loads the evidence file, validates that its schema version is supported (`1.3`, `1.4`, or `1.5`), reads the recorded policy findings, converts them into SARIF, and atomically writes the report. The command prints a concise JSON summary to stdout and exits `0` when a valid report is generated, including a report with zero findings:
+
+```json
+{
+  "status": "generated",
+  "evidence_path": "evidence.json",
+  "output_path": "patchproof.sarif",
+  "warning_count": 1,
+  "error_count": 2,
+  "result_count": 3
+}
+```
+
+`status` is either `generated` or `generation_failed`. `warning_count`, `error_count`, and `result_count` describe the SARIF results actually written to the report, not the raw finding count from the evidence file: a single policy finding that affects multiple files produces one SARIF result per affected file.
+
+### Example SARIF workflow
+
+```sh
+go run ./cmd/patchproof verify \
+  --repo . \
+  --base HEAD~1 \
+  --head HEAD \
+  --image golang:1.26 \
+  --auto-test-go \
+  --timeout 2m \
+  --policy .patchproof/ci-policy.json \
+  --output patchproof-evidence.json
+
+go run ./cmd/patchproof sarif \
+  --evidence patchproof-evidence.json \
+  --output patchproof.sarif
+```
+
+### Severity mapping
+
+| PatchProof policy severity | SARIF `level` |
+| --- | --- |
+| `warning` | `warning` |
+| `error` | `error` |
+
+### Rule descriptors
+
+Every unique `rule_id` present in the evidence's policy findings becomes a SARIF `reportingDescriptor` under `tool.driver.rules`, with a stable `id`, `name`, `shortDescription`, `fullDescription`, and `defaultConfiguration.level`. Rule and result ordering is deterministic (sorted by rule ID, then by file, then by message) so the same evidence always produces byte-identical SARIF output.
+
+### How findings appear in GitHub
+
+When a SARIF file is uploaded with `github/codeql-action/upload-sarif`, GitHub lists each result on the **Security > Code scanning** tab and, for results with a `locations` entry, annotates the affected file directly on the pull request's **Files changed** tab. Findings with no affected files (for example, `require_verification_passed`) still appear under Code scanning but are not anchored to a specific file.
+
+### What SARIF does and does not contain
+
+The SARIF report only contains deterministic policy findings and a small set of safe run metadata in `runs[].properties`: the evidence schema version, PatchProof run ID, resolved base and head commits, overall PatchProof status, and policy status. It never contains verification stdout or stderr, environment variables, secrets, credentials, private keys, host filesystem paths, Docker command output, the complete policy configuration, the OpenTelemetry endpoint, or Git remote URLs. Verification failures (including command output) remain available in the evidence JSON and in the GitHub Actions job summary produced by the PR workflow; the SARIF report is a separate, safe-to-publish view of policy findings only.
+
+### Current limitations
+
+- PatchProof does not track source line numbers, so SARIF results never include a `region`. Findings are anchored to a file via `artifactLocation.uri` only, or omit a location entirely when no file is affected. GitHub therefore displays these findings as file-level or run-level alerts rather than as single-line annotations.
+
 ## Signed evidence bundles
 
 PatchProof can sign an existing evidence file with Cosign and later verify the detached Sigstore bundle. Install Cosign first and keep it on your `PATH` before using these commands. On macOS, `brew install cosign` is the fastest route; otherwise follow the Sigstore installation instructions.
@@ -497,9 +563,11 @@ Replay confirms observable results, not an AI model's reasoning.
 
 PatchProof includes a GitHub Actions workflow at [.github/workflows/patchproof.yml](.github/workflows/patchproof.yml) that runs on pull requests. The workflow checks out the pull request head commit, runs formatting, vetting, tests, and a CLI build, then runs PatchProof against the requested base and head revisions using Docker verification with `--auto-test-go`.
 
-When PatchProof finishes, the workflow always uploads the generated evidence file as an artifact named `patchproof-evidence-<pull-request-number>` and writes a concise summary to the GitHub Actions job summary. Policy failures are preserved in the evidence JSON and cause the workflow to fail after the artifact upload step so that the evidence remains available for inspection.
+When PatchProof finishes, the `patchproof` job generates a `patchproof.sarif` report from the evidence file, always uploads the evidence file as an artifact named `patchproof-evidence-<pull-request-number>` and the SARIF report as an artifact named `patchproof-sarif-<pull-request-number>`, and writes a concise summary to the GitHub Actions job summary. Policy failures are preserved in the evidence JSON and cause the workflow to fail after the artifact upload steps so that the evidence and SARIF report remain available for inspection; the `patchproof` job keeps only `contents: read` permission and never checks out or executes any code beyond the pull request under test.
 
-The workflow is initially configured for Go repositories and uses the repository's Go version from [go.mod](go.mod). It is intentionally minimal and avoids write permissions, secrets, and extra integrations.
+A separate `sarif-upload` job depends on the `patchproof` job, runs with `if: always()`, and does not check out or execute pull-request code. It downloads the SARIF artifact produced by the `patchproof` job and uploads it with `github/codeql-action/upload-sarif@v4` so GitHub can display the findings under **Security > Code scanning**. This job uses the minimal permissions `contents: read`, `actions: read`, and `security-events: write`, and is skipped for pull requests originating from forks (where the `security-events: write` permission is unavailable to the workflow token); the evidence and SARIF artifacts are still uploaded for fork pull requests by the `patchproof` job. The SARIF upload never hides or replaces the original PatchProof verification result: the `patchproof` job still fails the workflow on a verification or policy failure regardless of whether the SARIF upload runs.
+
+The workflow is initially configured for Go repositories and uses the repository's Go version from [go.mod](go.mod). It is intentionally minimal and avoids write permissions, secrets, and extra integrations beyond the scoped `security-events: write` permission required to publish code-scanning results.
 
 A separate workflow at [.github/workflows/sign-evidence.yml](.github/workflows/sign-evidence.yml) runs on pushes to `main` and `workflow_dispatch`, installs Cosign, generates evidence for the latest main-branch change, keylessly signs the evidence, verifies the signature against the expected GitHub workflow identity, and uploads the signed artifacts with commit-SHA-specific names.
 
@@ -508,6 +576,7 @@ A separate workflow at [.github/workflows/sign-evidence.yml](.github/workflows/s
 - The container is isolated with a read-only root filesystem, dropped capabilities, and network access disabled.
 - Docker must be available on the host to run verification jobs.
 - Signed evidence proves integrity and signer identity, not that the verified code is automatically safe.
+- SARIF results do not carry line-level locations; see [Current limitations](#current-limitations) under SARIF reporting.
 
 PatchProof development continues.
 

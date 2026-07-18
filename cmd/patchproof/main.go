@@ -21,6 +21,7 @@ import (
 	"patchproof/internal/impact"
 	"patchproof/internal/policy"
 	"patchproof/internal/runner"
+	"patchproof/internal/sarif"
 	"patchproof/internal/signing"
 	"patchproof/internal/telemetry"
 )
@@ -42,7 +43,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("expected a command (available: diff, run, verify, replay, sign, verify-signature)")
+		return errors.New("expected a command (available: diff, run, verify, replay, sign, verify-signature, sarif)")
 	}
 
 	switch args[0] {
@@ -60,9 +61,39 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runSign(args[1:], stdout, stderr)
 	case "verify-signature":
 		return runVerifySignature(args[1:], stdout, stderr)
+	case "sarif":
+		return runSarif(args[1:], stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
+}
+
+func runSarif(args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("sarif", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	evidencePath := flags.String("evidence", "", "path to a PatchProof evidence JSON file")
+	outputPath := flags.String("output", "", "path to write the SARIF report")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	if strings.TrimSpace(*evidencePath) == "" {
+		return errors.New("--evidence is required")
+	}
+	if strings.TrimSpace(*outputPath) == "" {
+		return errors.New("--output is required")
+	}
+
+	summary, err := sarif.Generate(sarif.GenerateConfig{
+		EvidencePath: *evidencePath,
+		OutputPath:   *outputPath,
+	})
+	if encodeErr := encodeIndentedJSON(stdout, summary); encodeErr != nil {
+		return encodeErr
+	}
+	return err
 }
 
 func runSign(args []string, stdout, stderr io.Writer) error {
