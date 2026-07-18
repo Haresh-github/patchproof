@@ -11,6 +11,9 @@ jobs:
   patchproof:
     runs-on: ubuntu-latest
 
+    outputs:
+      sarif_generated: ${{ steps.sarif.outputs.sarif_generated }}
+
     steps:
       - name: Checkout pull request head
         uses: actions/checkout@v7
@@ -63,12 +66,42 @@ jobs:
           echo "patchproof_exit=$patchproof_exit" >> "$GITHUB_OUTPUT"
           exit 0
 
+      - name: Generate PatchProof SARIF report
+        id: sarif
+        if: always()
+        continue-on-error: true
+        run: |
+          set +e
+          if [ -f patchproof-evidence.json ]; then
+            ./bin/patchproof sarif \
+              --evidence patchproof-evidence.json \
+              --output patchproof.sarif
+            sarif_exit=$?
+          else
+            sarif_exit=1
+          fi
+          if [ "$sarif_exit" -eq 0 ] && [ -f patchproof.sarif ]; then
+            echo "sarif_generated=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "sarif_generated=false" >> "$GITHUB_OUTPUT"
+          fi
+          exit 0
+
       - name: Upload PatchProof evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: patchproof-evidence-${{ github.event.pull_request.number }}
           path: patchproof-evidence.json
+          retention-days: 7
+
+      - name: Upload PatchProof SARIF report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: patchproof-sarif-${{ github.event.pull_request.number }}
+          path: patchproof.sarif
+          if-no-files-found: warn
           retention-days: 7
 
       - name: Summarize PatchProof results
@@ -82,8 +115,32 @@ jobs:
             echo "- Head commit: ${{ github.event.pull_request.head.sha }}"
             echo "- Evidence artifact: patchproof-evidence-${{ github.event.pull_request.number }}"
             echo "- Evidence file: patchproof-evidence.json"
+            echo "- SARIF generated: ${{ steps.sarif.outputs.sarif_generated }}"
+            echo "- SARIF artifact: patchproof-sarif-${{ github.event.pull_request.number }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fail workflow on PatchProof errors
         if: steps.patchproof.outputs.patchproof_exit != '0'
         run: exit 1
+
+  sarif-upload:
+    needs: patchproof
+    if: always() && needs.patchproof.outputs.sarif_generated == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+
+    steps:
+      - name: Download PatchProof SARIF report
+        uses: actions/download-artifact@v8
+        with:
+          name: patchproof-sarif-${{ github.event.pull_request.number }}
+          path: .
+
+      - name: Upload SARIF to GitHub code scanning
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: patchproof.sarif
