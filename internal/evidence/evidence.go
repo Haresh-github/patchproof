@@ -56,6 +56,28 @@ type Policy struct {
 	Findings     []PolicyFinding `json:"findings,omitempty"`
 }
 
+type Provenance struct {
+	RequestedBaseRevision  string `json:"requested_base_revision"`
+	RequestedHeadRevision  string `json:"requested_head_revision"`
+	ResolvedBaseCommit     string `json:"resolved_base_commit"`
+	ResolvedHeadCommit     string `json:"resolved_head_commit"`
+	RequestedImage         string `json:"requested_image"`
+	ResolvedImageReference string `json:"resolved_image_reference"`
+	ImageID                string `json:"image_id,omitempty"`
+	ImageDigest            string `json:"image_digest,omitempty"`
+	DockerVersion          string `json:"docker_version,omitempty"`
+}
+
+type ReplayInputs struct {
+	Command                       string         `json:"command,omitempty"`
+	Timeout                       string         `json:"timeout,omitempty"`
+	ResolvedBaseCommit            string         `json:"resolved_base_commit,omitempty"`
+	ResolvedHeadCommit            string         `json:"resolved_head_commit,omitempty"`
+	ResolvedContainerImage        string         `json:"resolved_container_image,omitempty"`
+	NormalizedPolicyConfiguration map[string]any `json:"normalized_policy_configuration,omitempty"`
+	NormalizedPolicyHash          string         `json:"normalized_policy_hash,omitempty"`
+}
+
 type VerificationReport struct {
 	SchemaVersion string        `json:"schema_version"`
 	RunID         string        `json:"run_id"`
@@ -69,6 +91,72 @@ type VerificationReport struct {
 	ChangedFiles  []ChangedFile `json:"changed_files"`
 	Verification  Verification  `json:"verification"`
 	Policy        Policy        `json:"policy"`
+	Provenance    Provenance    `json:"provenance,omitempty"`
+	ReplayInputs  ReplayInputs  `json:"replay_inputs,omitempty"`
+}
+
+type ReplayComparison struct {
+	VerificationStatus   bool `json:"verification_status"`
+	VerificationExitCode bool `json:"verification_exit_code"`
+	PolicyStatus         bool `json:"policy_status"`
+	OverallStatus        bool `json:"overall_status"`
+}
+
+type ReplayReport struct {
+	SchemaVersion              string           `json:"schema_version"`
+	RunID                      string           `json:"run_id"`
+	ReplayOfRunID              string           `json:"replay_of_run_id"`
+	CreatedAt                  string           `json:"created_at"`
+	CompletedAt                string           `json:"completed_at"`
+	Duration                   string           `json:"duration"`
+	OriginalResolvedBaseCommit string           `json:"original_resolved_base_commit"`
+	OriginalResolvedHeadCommit string           `json:"original_resolved_head_commit"`
+	OriginalImageIdentity      string           `json:"original_image_identity"`
+	ReplayImageIdentity        string           `json:"replay_image_identity"`
+	Verification               Verification     `json:"verification"`
+	Policy                     Policy           `json:"policy"`
+	Status                     string           `json:"status"`
+	Comparison                 ReplayComparison `json:"comparison"`
+	Repository                 string           `json:"repository,omitempty"`
+	BaseRevision               string           `json:"base_revision,omitempty"`
+	HeadRevision               string           `json:"head_revision,omitempty"`
+}
+
+func NewVerificationReport(repository, baseRevision, headRevision string, changedFiles []ChangedFile, verification Verification, policy Policy, provenance Provenance, replayInputs ReplayInputs) VerificationReport {
+	files := changedFiles
+	if files == nil {
+		files = []ChangedFile{}
+	}
+	createdAt := utcNow().Format(time.RFC3339Nano)
+	completedAt := createdAt
+	duration := "0s"
+	if verification.StartedAt != "" {
+		createdAt = verification.StartedAt
+	}
+	if verification.CompletedAt != "" {
+		completedAt = verification.CompletedAt
+		if parsedStart, err := time.Parse(time.RFC3339Nano, verification.StartedAt); err == nil {
+			if parsedEnd, err := time.Parse(time.RFC3339Nano, verification.CompletedAt); err == nil {
+				duration = parsedEnd.Sub(parsedStart).String()
+			}
+		}
+	}
+	return VerificationReport{
+		SchemaVersion: "1.3",
+		RunID:         NewRunID(),
+		CreatedAt:     createdAt,
+		CompletedAt:   completedAt,
+		Duration:      duration,
+		Status:        verification.Status,
+		Repository:    repository,
+		BaseRevision:  baseRevision,
+		HeadRevision:  headRevision,
+		ChangedFiles:  files,
+		Verification:  verification,
+		Policy:        policy,
+		Provenance:    provenance,
+		ReplayInputs:  replayInputs,
+	}
 }
 
 func NewReport(repository, baseRevision, headRevision string, changedFiles []ChangedFile) Report {

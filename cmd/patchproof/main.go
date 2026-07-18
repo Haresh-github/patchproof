@@ -46,6 +46,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runVerification(args[1:], stdout, stderr)
 	case "verify":
 		return runVerify(args[1:], stdout, stderr)
+	case "replay":
+		return runReplay(args[1:], stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -191,6 +193,15 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		return err
 	}
 
+	resolvedBase, err := resolveRevision(*repo, *base)
+	if err != nil {
+		return err
+	}
+	resolvedHead, err := resolveRevision(*repo, *head)
+	if err != nil {
+		return err
+	}
+
 	var policyConfig policy.Config
 	var policyFile string
 	if strings.TrimSpace(*policyPath) != "" {
@@ -205,12 +216,12 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
-	files, err := gitChangedFiles(*repo, *base, *head)
+	files, err := gitChangedFiles(*repo, resolvedBase, resolvedHead)
 	if err != nil {
 		return err
 	}
 
-	worktreePath, cleanup, err := createDetachedWorktree(ctx, *repo, *head)
+	worktreePath, cleanup, err := createDetachedWorktree(ctx, *repo, resolvedHead)
 	if err != nil {
 		return err
 	}
@@ -228,6 +239,31 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		Timeout: *timeout,
 	})
 	verificationCompleted := time.Now().UTC()
+
+	provenance := evidence.Provenance{
+		RequestedBaseRevision:  *base,
+		RequestedHeadRevision:  *head,
+		ResolvedBaseCommit:     resolvedBase,
+		ResolvedHeadCommit:     resolvedHead,
+		RequestedImage:         *image,
+		ResolvedImageReference: *image,
+	}
+	if imageInfo, infoErr := inspectDockerImage(ctx, *image); infoErr == nil {
+		provenance.ResolvedImageReference = imageInfo.Reference
+		provenance.ImageID = imageInfo.ID
+		provenance.ImageDigest = imageInfo.Digest
+		provenance.DockerVersion = imageInfo.Version
+	}
+
+	var normalizedPolicy map[string]any
+	policyHash := ""
+	if policyConfig.SchemaVersion != "" {
+		normalizedPolicy, err = policyConfig.Normalize()
+		if err != nil {
+			return err
+		}
+		policyHash = policy.HashNormalizedConfiguration(normalizedPolicy)
+	}
 
 	verificationStatus := result.Status
 	if verificationStatus == "" {
@@ -247,18 +283,12 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		return policyErr
 	}
 
-	report := evidence.VerificationReport{
-		SchemaVersion: "1.2",
-		RunID:         evidence.NewRunID(),
-		CreatedAt:     verificationStartedAt.Format(time.RFC3339Nano),
-		CompletedAt:   verificationCompletedAt.Format(time.RFC3339Nano),
-		Duration:      verificationCompletedAt.Sub(verificationStartedAt).String(),
-		Status:        verificationStatus,
-		Repository:    *repo,
-		BaseRevision:  *base,
-		HeadRevision:  *head,
-		ChangedFiles:  toEvidenceFiles(files),
-		Verification: evidence.Verification{
+	report := evidence.NewVerificationReport(
+		*repo,
+		*base,
+		*head,
+		toEvidenceFiles(files),
+		evidence.Verification{
 			Image:       *image,
 			Command:     *command,
 			StartedAt:   verificationStartedAt.Format(time.RFC3339Nano),
@@ -270,7 +300,25 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 			TimedOut:    result.TimedOut,
 			Status:      verificationStatus,
 		},
-	}
+		evidence.Policy{
+			Status:       policyResult.Status,
+			PolicyFile:   policyFile,
+			EvaluatedAt:  policyResult.EvaluatedAt,
+			WarningCount: policyResult.WarningCount,
+			ErrorCount:   policyResult.ErrorCount,
+			Findings:     toEvidencePolicyFindings(policyResult.Findings),
+		},
+		provenance,
+		evidence.ReplayInputs{
+			Command:                       *command,
+			Timeout:                       (*timeout).String(),
+			ResolvedBaseCommit:            resolvedBase,
+			ResolvedHeadCommit:            resolvedHead,
+			ResolvedContainerImage:        provenance.ResolvedImageReference,
+			NormalizedPolicyConfiguration: normalizedPolicy,
+			NormalizedPolicyHash:          policyHash,
+		},
+	)
 	if result.Image != "" {
 		report.Verification.Image = result.Image
 	}
@@ -279,14 +327,6 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 	}
 	if policyResult.ErrorCount > 0 {
 		report.Status = "policy_failed"
-	}
-	report.Policy = evidence.Policy{
-		Status:       policyResult.Status,
-		PolicyFile:   policyFile,
-		EvaluatedAt:  policyResult.EvaluatedAt,
-		WarningCount: policyResult.WarningCount,
-		ErrorCount:   policyResult.ErrorCount,
-		Findings:     toEvidencePolicyFindings(policyResult.Findings),
 	}
 
 	if writeErr := evidence.WriteVerificationReport(*output, report); writeErr != nil {
@@ -309,6 +349,200 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		return nil
 	}
 	return fmt.Errorf("verification failed with status %q", result.Status)
+}
+
+func runReplay(args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("replay", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	repo := flags.String("repo", ".", "path to the Git repository")
+	evidencePath := flags.String("evidence", "", "path to a previous verification evidence file")
+	output := flags.String("output", "", "path to write replay evidence JSON")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	for _, pair := range []struct {
+		name  string
+		value string
+	}{
+		{name: "--repo", value: *repo},
+		{name: "--evidence", value: *evidencePath},
+		{name: "--output", value: *output},
+	} {
+		if strings.TrimSpace(pair.value) == "" {
+			return fmt.Errorf("%s is required", pair.name)
+		}
+	}
+	if err := validateRepository(*repo); err != nil {
+		return err
+	}
+
+	data, err := os.ReadFile(*evidencePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("missing evidence file: %s", *evidencePath)
+		}
+		return fmt.Errorf("read evidence file: %w", err)
+	}
+	var report evidence.VerificationReport
+	if err := json.Unmarshal(data, &report); err != nil {
+		return fmt.Errorf("malformed JSON: %w", err)
+	}
+	if report.SchemaVersion != "1.3" {
+		return fmt.Errorf("unsupported schema version %q", report.SchemaVersion)
+	}
+	if report.Provenance.ResolvedBaseCommit == "" || report.Provenance.ResolvedHeadCommit == "" {
+		return errors.New("unavailable Git commit")
+	}
+	if report.ReplayInputs.Command == "" || report.ReplayInputs.Timeout == "" || report.ReplayInputs.ResolvedBaseCommit == "" || report.ReplayInputs.ResolvedHeadCommit == "" {
+		return errors.New("missing replay inputs")
+	}
+	imageReference := strings.TrimSpace(report.ReplayInputs.ResolvedContainerImage)
+	if imageReference == "" {
+		imageReference = strings.TrimSpace(report.Provenance.ResolvedImageReference)
+	}
+	if imageReference == "" {
+		imageReference = strings.TrimSpace(report.Provenance.RequestedImage)
+	}
+	if imageReference == "" {
+		return errors.New("unavailable Docker image")
+	}
+	if _, err := time.ParseDuration(report.ReplayInputs.Timeout); err != nil {
+		return fmt.Errorf("invalid timeout: %w", err)
+	}
+
+	resolvedBase := report.Provenance.ResolvedBaseCommit
+	resolvedHead := report.Provenance.ResolvedHeadCommit
+	if resolvedBase == "" || resolvedHead == "" {
+		return errors.New("unavailable Git commit")
+	}
+	if _, err := exec.CommandContext(context.Background(), "git", "-C", *repo, "rev-parse", "--verify", resolvedBase+"^{commit}").CombinedOutput(); err != nil {
+		return errors.New("unavailable Git commit")
+	}
+	if _, err := exec.CommandContext(context.Background(), "git", "-C", *repo, "rev-parse", "--verify", resolvedHead+"^{commit}").CombinedOutput(); err != nil {
+		return errors.New("unavailable Git commit")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), parseDuration(report.ReplayInputs.Timeout))
+	defer cancel()
+	worktreePath, cleanup, err := createDetachedWorktree(ctx, *repo, resolvedHead)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cleanupErr := cleanup(); cleanupErr != nil {
+			_ = cleanupErr
+		}
+	}()
+
+	var policyConfig policy.Config
+	if report.ReplayInputs.NormalizedPolicyConfiguration != nil {
+		cfg, err := policy.ConfigFromNormalized(report.ReplayInputs.NormalizedPolicyConfiguration)
+		if err != nil {
+			return err
+		}
+		policyConfig = cfg
+	}
+	if policyConfig.SchemaVersion != "" {
+		if _, err := policyConfig.Normalize(); err != nil {
+			return err
+		}
+	}
+
+	files, err := gitChangedFiles(*repo, resolvedBase, resolvedHead)
+	if err != nil {
+		return err
+	}
+	result, runnerErr := runDockerVerification(ctx, runner.Config{
+		Repo:    worktreePath,
+		Image:   imageReference,
+		Command: report.ReplayInputs.Command,
+		Timeout: parseDuration(report.ReplayInputs.Timeout),
+	})
+
+	verificationStatus := result.Status
+	if verificationStatus == "" {
+		verificationStatus = "runner_error"
+	}
+
+	policyResult, policyErr := policyConfig.Evaluate(changedFilePaths(files), verificationStatus)
+	if policyErr != nil {
+		return policyErr
+	}
+
+	replayStarted := time.Now().UTC()
+	replayCompleted := time.Now().UTC()
+	comparison := evidence.ReplayComparison{
+		VerificationStatus:   verificationStatus == report.Verification.Status,
+		VerificationExitCode: result.ExitCode == report.Verification.ExitCode,
+		PolicyStatus:         policyResult.Status == report.Policy.Status,
+		OverallStatus:        (policyResult.ErrorCount == 0 && verificationStatus == "passed" && report.Policy.ErrorCount == 0 && report.Status == "passed") || (policyResult.ErrorCount > 0 && verificationStatus != "passed" && report.Policy.ErrorCount > 0 && report.Status == "policy_failed"),
+	}
+	status := "matched"
+	if !comparison.VerificationStatus || !comparison.VerificationExitCode || !comparison.PolicyStatus || !comparison.OverallStatus {
+		status = "mismatched"
+	}
+	if runnerErr != nil {
+		status = "replay_failed"
+	}
+	if report.Verification.Status == "" {
+		status = "replay_failed"
+	}
+
+	replayReport := evidence.ReplayReport{
+		SchemaVersion:              "1.3",
+		RunID:                      evidence.NewRunID(),
+		ReplayOfRunID:              report.RunID,
+		CreatedAt:                  replayStarted.Format(time.RFC3339Nano),
+		CompletedAt:                replayCompleted.Format(time.RFC3339Nano),
+		Duration:                   replayCompleted.Sub(replayStarted).String(),
+		OriginalResolvedBaseCommit: resolvedBase,
+		OriginalResolvedHeadCommit: resolvedHead,
+		OriginalImageIdentity:      report.Provenance.ResolvedImageReference,
+		ReplayImageIdentity:        imageReference,
+		Verification: evidence.Verification{
+			Image:       imageReference,
+			Command:     report.ReplayInputs.Command,
+			StartedAt:   replayStarted.Format(time.RFC3339Nano),
+			CompletedAt: replayCompleted.Format(time.RFC3339Nano),
+			Duration:    replayCompleted.Sub(replayStarted).String(),
+			ExitCode:    result.ExitCode,
+			Stdout:      result.Stdout,
+			Stderr:      result.Stderr,
+			TimedOut:    result.TimedOut,
+			Status:      verificationStatus,
+		},
+		Policy: evidence.Policy{
+			Status:       policyResult.Status,
+			EvaluatedAt:  policyResult.EvaluatedAt,
+			WarningCount: policyResult.WarningCount,
+			ErrorCount:   policyResult.ErrorCount,
+			Findings:     toEvidencePolicyFindings(policyResult.Findings),
+		},
+		Status:       status,
+		Comparison:   comparison,
+		Repository:   *repo,
+		BaseRevision: resolvedBase,
+		HeadRevision: resolvedHead,
+	}
+	if err := writeReplayReport(*output, replayReport); err != nil {
+		return fmt.Errorf("write evidence report: %w", err)
+	}
+
+	encoder := json.NewEncoder(stdout)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(replayReport); err != nil {
+		return err
+	}
+	if status == "matched" {
+		return nil
+	}
+	if status == "replay_failed" {
+		return errors.New("replay failed")
+	}
+	return fmt.Errorf("replay mismatch")
 }
 
 func validateRepository(repo string) error {
@@ -341,6 +575,79 @@ func validateRevision(repo, revision, label string) error {
 		return fmt.Errorf("%s revision %q does not exist", label, revision)
 	}
 	return nil
+}
+
+func resolveRevision(repo, revision string) (string, error) {
+	command := exec.CommandContext(context.Background(), "git", "-C", repo, "rev-parse", "--verify", revision+"^{commit}")
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("revision %q does not exist", revision)
+	}
+	commit := strings.TrimSpace(string(output))
+	if commit == "" {
+		return "", fmt.Errorf("revision %q does not exist", revision)
+	}
+	return commit, nil
+}
+
+func parseDuration(value string) time.Duration {
+	duration, err := time.ParseDuration(value)
+	if err != nil {
+		return 0
+	}
+	return duration
+}
+
+type dockerImageInfo struct {
+	Reference string
+	ID        string
+	Digest    string
+	Version   string
+}
+
+func inspectDockerImage(ctx context.Context, image string) (dockerImageInfo, error) {
+	if _, err := exec.LookPath("docker"); err != nil {
+		return dockerImageInfo{}, fmt.Errorf("docker is not available: %w", err)
+	}
+	versionOut, err := exec.CommandContext(ctx, "docker", "version", "--format", "{{.Server.Version}}").CombinedOutput()
+	if err != nil {
+		return dockerImageInfo{}, fmt.Errorf("docker version: %w", err)
+	}
+	imageInspectArgs := []string{"image", "inspect", image}
+	imageOut, err := exec.CommandContext(ctx, "docker", imageInspectArgs...).CombinedOutput()
+	if err != nil {
+		return dockerImageInfo{}, fmt.Errorf("docker inspect: %w", err)
+	}
+	var payload []map[string]any
+	if err := json.Unmarshal(imageOut, &payload); err != nil {
+		return dockerImageInfo{}, fmt.Errorf("parse docker inspect: %w", err)
+	}
+	if len(payload) == 0 {
+		return dockerImageInfo{}, errors.New("docker inspect returned no image data")
+	}
+	info := dockerImageInfo{Reference: image, Version: strings.TrimSpace(string(versionOut))}
+	if id, ok := payload[0]["Id"].(string); ok {
+		info.ID = id
+	}
+	if repoDigests, ok := payload[0]["RepoDigests"].([]any); ok && len(repoDigests) > 0 {
+		if digest, ok := repoDigests[0].(string); ok && strings.TrimSpace(digest) != "" {
+			info.Reference = digest
+			info.Digest = digest
+		}
+	}
+	if info.Digest == "" {
+		if rootFS, ok := payload[0]["RootFS"].(map[string]any); ok {
+			if typeVal, ok := rootFS["Type"].(string); ok && typeVal == "layers" {
+				if diffIDs, ok := rootFS["Layers"].([]any); ok && len(diffIDs) > 0 {
+					info.Digest = fmt.Sprintf("sha256:%s", strings.TrimPrefix(info.ID, "sha256:"))
+				}
+			}
+		}
+	}
+	if info.Digest == "" && info.ID != "" {
+		info.Digest = info.ID
+	}
+	return info, nil
 }
 
 func createDetachedWorktree(ctx context.Context, repo, head string) (string, func() error, error) {
@@ -404,4 +711,43 @@ func toEvidencePolicyFindings(findings []policy.Finding) []evidence.PolicyFindin
 		converted = append(converted, evidence.PolicyFinding{RuleID: finding.RuleID, Severity: finding.Severity, Message: finding.Message, AffectedFiles: finding.AffectedFiles})
 	}
 	return converted
+}
+
+func writeReplayReport(path string, report evidence.ReplayReport) error {
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return fmt.Errorf("output path is a directory: %s", path)
+	} else if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("stat output path: %w", err)
+	}
+
+	dir := filepath.Dir(path)
+	if dir == "" {
+		dir = "."
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create output directory: %w", err)
+	}
+
+	tempFile, err := os.CreateTemp(dir, "replay-*.json")
+	if err != nil {
+		return fmt.Errorf("create temporary evidence file: %w", err)
+	}
+	tempPath := tempFile.Name()
+	defer func() {
+		_ = os.Remove(tempPath)
+	}()
+
+	encoder := json.NewEncoder(tempFile)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(report); err != nil {
+		_ = tempFile.Close()
+		return fmt.Errorf("write evidence report: %w", err)
+	}
+	if err := tempFile.Close(); err != nil {
+		return fmt.Errorf("close temporary evidence file: %w", err)
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return fmt.Errorf("replace evidence file: %w", err)
+	}
+	return nil
 }

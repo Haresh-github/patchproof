@@ -1,6 +1,6 @@
 # PatchProof
 
-PatchProof is an open-source project that verifies software changes before they are merged. The tool now supports Git diff analysis, isolated Docker verification, and a combined verify workflow that writes structured evidence.
+PatchProof is an open-source project that verifies software changes before they are merged. The tool now supports Git diff analysis, isolated Docker verification, a combined verify workflow that writes structured evidence, and replayable provenance records for prior verification runs.
 
 ## Diff command
 
@@ -187,7 +187,7 @@ When a policy evaluation fails, PatchProof still writes the evidence JSON report
 
 ```json
 {
-  "schema_version": "1.1",
+  "schema_version": "1.3",
   "run_id": "0123456789abcdef0123456789abcdef",
   "created_at": "2026-07-17T12:34:56.789012345Z",
   "completed_at": "2026-07-17T12:35:00.123456789Z",
@@ -213,11 +213,78 @@ When a policy evaluation fails, PatchProof still writes the evidence JSON report
     "stderr": "",
     "timed_out": false,
     "status": "passed"
+  },
+  "provenance": {
+    "requested_base_revision": "HEAD~1",
+    "requested_head_revision": "HEAD",
+    "resolved_base_commit": "0123456789abcdef0123456789abcdef01234567",
+    "resolved_head_commit": "89abcdef0123456789abcdef0123456789abcdef",
+    "requested_image": "golang:1.26",
+    "resolved_image_reference": "golang:1.26",
+    "image_id": "sha256:...",
+    "image_digest": "sha256:...",
+    "docker_version": "24.0"
+  },
+  "replay_inputs": {
+    "command": "go test ./...",
+    "timeout": "2m",
+    "resolved_base_commit": "0123456789abcdef0123456789abcdef01234567",
+    "resolved_head_commit": "89abcdef0123456789abcdef0123456789abcdef",
+    "resolved_container_image": "golang:1.26"
   }
 }
 ```
 
 Verification always runs against the exact requested head revision rather than against uncommitted changes in the current working tree.
+
+### Replay command
+
+PatchProof can replay a previous verification from its evidence file using the exact resolved base and head commits, the original verification command, timeout, and immutable image reference when available:
+
+```sh
+go run ./cmd/patchproof replay \
+  --repo . \
+  --evidence evidence.json \
+  --output replay-evidence.json
+```
+
+Replay uses a temporary detached Git worktree and always cleans it up after the run. It never mutates the user's original working tree.
+
+### Complete verify-and-replay example
+
+```sh
+go run ./cmd/patchproof verify \
+  --repo . \
+  --base HEAD~1 \
+  --head HEAD \
+  --image golang:1.26 \
+  --command "go test ./..." \
+  --timeout 2m \
+  --policy .patchproof/ci-policy.json \
+  --output evidence.json
+
+go run ./cmd/patchproof replay \
+  --repo . \
+  --evidence evidence.json \
+  --output replay-evidence.json
+```
+
+### What replay compares
+
+Replay compares the observable result fields that matter for reproducibility:
+
+- verification status
+- verification exit code
+- policy status
+- overall status
+
+PatchProof does not compare timestamps, durations, stdout, or stderr exactly because those values may legitimately vary between runs.
+
+### Provenance and image identity
+
+PatchProof records the requested and resolved Git revisions and the requested and resolved container image identity. When Docker exposes a repository digest such as `golang@sha256:...`, that immutable reference is preserved. When only an image ID is available, PatchProof records that image ID and indicates that cross-machine replay may not be possible.
+
+Replay confirms observable results, not an AI model's reasoning.
 
 ### GitHub pull-request workflow
 

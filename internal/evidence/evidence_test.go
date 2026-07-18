@@ -132,3 +132,25 @@ func TestWriteReportRejectsDirectories(t *testing.T) {
 		t.Fatal("expected error when output path is a directory")
 	}
 }
+
+func TestWriteVerificationReportWritesAtomically(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "verification.json")
+	report := NewVerificationReport("/tmp/repo", "base", "head", nil, Verification{}, Policy{}, Provenance{}, ReplayInputs{})
+	if err := WriteVerificationReport(path, report); err != nil {
+		t.Fatalf("write verification report: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read verification report: %v", err)
+	}
+	if !strings.Contains(string(data), "\"schema_version\": \"1.3\"") {
+		t.Fatalf("verification report = %q, want schema 1.3", string(data))
+	}
+}
+
+func TestNewVerificationReportUsesSchemaVersion13(t *testing.T) {
+	report := NewVerificationReport("/tmp/repo", "base", "head", nil, Verification{}, Policy{}, Provenance{}, ReplayInputs{})
+	if report.SchemaVersion != "1.3" {
+		t.Fatalf("schema version = %q, want 1.3", report.SchemaVersion)
+	}
+}

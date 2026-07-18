@@ -1,10 +1,13 @@
 package policy
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -98,6 +101,59 @@ func (c Config) Validate() error {
 	return nil
 }
 
+func (c Config) Normalize() (map[string]any, error) {
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	result := map[string]any{
+		"schema_version":              c.SchemaVersion,
+		"max_changed_files":           c.MaxChangedFiles,
+		"deny_path_regexes":           cloneAndSortStrings(c.DenyPathRegexes),
+		"require_verification_passed": c.RequireVerificationPassed,
+	}
+	if c.RequireTestChange != nil {
+		result["require_test_change"] = map[string]any{
+			"enabled":             c.RequireTestChange.Enabled,
+			"source_path_regexes": cloneAndSortStrings(c.RequireTestChange.SourcePathRegexes),
+			"test_path_regexes":   cloneAndSortStrings(c.RequireTestChange.TestPathRegexes),
+			"severity":            c.RequireTestChange.Severity,
+		}
+	} else {
+		result["require_test_change"] = nil
+	}
+	return result, nil
+}
+
+func ConfigFromNormalized(normalized map[string]any) (Config, error) {
+	if len(normalized) == 0 {
+		return Config{}, nil
+	}
+	data, err := json.Marshal(normalized)
+	if err != nil {
+		return Config{}, err
+	}
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func HashNormalizedConfiguration(normalized map[string]any) string {
+	if len(normalized) == 0 {
+		return ""
+	}
+	payload, err := json.Marshal(normalized)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
 func (c Config) Evaluate(changedFiles []string, verificationStatus string) (EvalResult, error) {
 	if c.SchemaVersion == "" {
 		return EvalResult{Status: "not_configured", EvaluatedAt: time.Now().UTC().Format(time.RFC3339Nano)}, nil
@@ -172,4 +228,13 @@ func (r *EvalResult) finalizeStatus() {
 	default:
 		r.Status = "passed"
 	}
+}
+
+func cloneAndSortStrings(values []string) []string {
+	if len(values) == 0 {
+		return []string{}
+	}
+	cloned := append([]string(nil), values...)
+	sort.Strings(cloned)
+	return cloned
 }

@@ -154,6 +154,27 @@ func TestEvaluatePolicyNoPolicy(t *testing.T) {
 	}
 }
 
+func TestNormalizeAndHashPolicyConfiguration(t *testing.T) {
+	cfg := Config{
+		SchemaVersion:             "1.0",
+		MaxChangedFiles:           2,
+		DenyPathRegexes:           []string{"^\\.github/"},
+		RequireTestChange:         &RequireTestChange{Enabled: true, SourcePathRegexes: []string{"\\.go$"}, TestPathRegexes: []string{"_test\\.go$"}, Severity: "warning"},
+		RequireVerificationPassed: true,
+	}
+
+	normalized, err := cfg.Normalize()
+	if err != nil {
+		t.Fatalf("Normalize() error = %v", err)
+	}
+	if normalized["schema_version"] != "1.0" {
+		t.Fatalf("normalized schema_version = %#v, want 1.0", normalized["schema_version"])
+	}
+	if got := HashNormalizedConfiguration(normalized); got == "" || len(got) != 64 {
+		t.Fatalf("HashNormalizedConfiguration() = %q, want 64-char hex digest", got)
+	}
+}
+
 func writeTempPolicy(t *testing.T, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "policy.json")
