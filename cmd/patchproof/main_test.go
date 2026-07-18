@@ -587,6 +587,122 @@ func TestReplayCommandSupportsRepoAndOutputPathsWithSpaces(t *testing.T) {
 	}
 }
 
+func TestSignCommandPrintsIndentedJSON(t *testing.T) {
+	root := t.TempDir()
+	binDir, argsFile := installMainFakeCosign(t, signMainSuccessBody())
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("COSIGN_ARGS_FILE", argsFile)
+	evidencePath := filepath.Join(root, "evidence.json")
+	bundlePath := filepath.Join(root, "bundle.sigstore.json")
+	if err := os.WriteFile(evidencePath, []byte("{\"hello\":\"world\"}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	err := run([]string{"sign", "--evidence", evidencePath, "--bundle", bundlePath, "--keyless"}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("sign run: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "\n  \"status\": \"signed\"") {
+		t.Fatalf("stdout = %q, want indented JSON", stdout.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
+		t.Fatalf("decode sign JSON: %v", err)
+	}
+	if payload["status"] != "signed" {
+		t.Fatalf("status = %v, want signed", payload["status"])
+	}
+}
+
+func TestVerifySignatureCommandPrintsIndentedJSON(t *testing.T) {
+	root := t.TempDir()
+	binDir, argsFile := installMainFakeCosign(t, verifyMainSuccessBody())
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("COSIGN_ARGS_FILE", argsFile)
+	evidencePath := filepath.Join(root, "evidence.json")
+	bundlePath := filepath.Join(root, "bundle.sigstore.json")
+	if err := os.WriteFile(evidencePath, []byte("{\"hello\":\"world\"}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	err := run([]string{"verify-signature", "--evidence", evidencePath, "--bundle", bundlePath, "--key", filepath.Join(root, "cosign.pub")}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("verify-signature run: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "\n  \"status\": \"valid\"") {
+		t.Fatalf("stdout = %q, want indented JSON", stdout.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
+		t.Fatalf("decode verify JSON: %v", err)
+	}
+	if payload["status"] != "valid" {
+		t.Fatalf("status = %v, want valid", payload["status"])
+	}
+}
+
+func installMainFakeCosign(t *testing.T, body string) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	argsFile := filepath.Join(t.TempDir(), "args.txt")
+	script := "#!/bin/sh\nset -eu\n: \"${COSIGN_ARGS_FILE:?COSIGN_ARGS_FILE must be set}\"\nprintf '%s\n' \"$@\" > \"$COSIGN_ARGS_FILE\"\n" + body
+	path := filepath.Join(dir, "cosign")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake cosign: %v", err)
+	}
+	return dir, argsFile
+}
+
+func signMainSuccessBody() string {
+	return `
+case "$1" in
+sign-blob)
+	shift
+	bundle=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--bundle)
+				bundle="$2"
+				shift 2
+				;;
+			--key)
+				shift 2
+				;;
+			--yes)
+				shift
+				;;
+			*)
+				shift
+				;;
+		esac
+	done
+	: > "$bundle"
+	exit 0
+	;;
+*)
+	exit 99
+	;;
+esac
+`
+}
+
+func verifyMainSuccessBody() string {
+	return `
+case "$1" in
+verify-blob)
+	exit 0
+	;;
+*)
+	exit 99
+	;;
+esac
+`
+}
+
 func newTestRepo(t *testing.T) string {
 	t.Helper()
 	repo := t.TempDir()

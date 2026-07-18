@@ -18,3 +18,5 @@ go.work.sum
 # macOS metadata
 .DS_Store
 evidence.json
+*.sigstore.json
+*.key

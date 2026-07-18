@@ -1,6 +1,6 @@
 # PatchProof
 
-PatchProof is an open-source project that verifies software changes before they are merged. The tool now supports Git diff analysis, isolated Docker verification, a combined verify workflow that writes structured evidence, and replayable provenance records for prior verification runs.
+PatchProof is an open-source project that verifies software changes before they are merged. The tool now supports Git diff analysis, isolated Docker verification, a combined verify workflow that writes structured evidence, replayable provenance records for prior verification runs, and Cosign-backed signed evidence bundles.
 
 ## Diff command
 
@@ -280,6 +280,57 @@ Replay compares the observable result fields that matter for reproducibility:
 
 PatchProof does not compare timestamps, durations, stdout, or stderr exactly because those values may legitimately vary between runs.
 
+## Signed evidence bundles
+
+PatchProof can sign an existing evidence file with Cosign and later verify the detached Sigstore bundle. Install Cosign first and keep it on your `PATH` before using these commands. On macOS, `brew install cosign` is the fastest route; otherwise follow the Sigstore installation instructions.
+
+Local key-based signing:
+
+```sh
+go run ./cmd/patchproof sign \
+  --evidence evidence.json \
+  --bundle evidence.sigstore.json \
+  --key /path/to/cosign.key
+```
+
+Local verification with a public key:
+
+```sh
+go run ./cmd/patchproof verify-signature \
+  --evidence evidence.json \
+  --bundle evidence.sigstore.json \
+  --key /path/to/cosign.pub
+```
+
+Keyless signing is intended for GitHub Actions. Cosign uses the workflow identity issued by GitHub, the bundle is created as a detached artifact, and verification can pin both the expected workflow identity and the OIDC issuer:
+
+```sh
+go run ./cmd/patchproof sign \
+  --evidence patchproof-evidence.json \
+  --bundle patchproof-evidence.sigstore.json \
+  --keyless
+```
+
+Tampering changes the evidence bytes and breaks verification:
+
+```sh
+go run ./cmd/patchproof sign \
+  --evidence evidence.json \
+  --bundle evidence.sigstore.json \
+  --key /path/to/cosign.key
+
+printf '\n' >> evidence.json
+
+go run ./cmd/patchproof verify-signature \
+  --evidence evidence.json \
+  --bundle evidence.sigstore.json \
+  --key /path/to/cosign.pub
+```
+
+Never commit a private signing key. The Sigstore bundle is a detached artifact associated with the evidence file, not a replacement for the evidence JSON itself.
+
+Signed evidence proves two things: the evidence bytes were not changed after signing, and the signature came from the expected key or workload identity. It does not mean the verified code is automatically safe.
+
 ### Provenance and image identity
 
 PatchProof records the requested and resolved Git revisions and the requested and resolved container image identity. When Docker exposes a repository digest such as `golang@sha256:...`, that immutable reference is preserved. When only an image ID is available, PatchProof records that image ID and indicates that cross-machine replay may not be possible.
@@ -294,11 +345,13 @@ When PatchProof finishes, the workflow always uploads the generated evidence fil
 
 The workflow is initially configured for Go repositories and uses the repository's Go version from [go.mod](go.mod). It is intentionally minimal and avoids write permissions, secrets, and extra integrations.
 
+A separate workflow at [.github/workflows/sign-evidence.yml](.github/workflows/sign-evidence.yml) runs on pushes to `main` and `workflow_dispatch`, installs Cosign, generates evidence for the latest main-branch change, keylessly signs the evidence, verifies the signature against the expected GitHub workflow identity, and uploads the signed artifacts with commit-SHA-specific names.
+
 ### Current security limitations
 
 - The container is isolated with a read-only root filesystem, dropped capabilities, and network access disabled.
-- The implementation does not yet provide evidence signing, provenance, or trust delegation.
 - Docker must be available on the host to run verification jobs.
+- Signed evidence proves integrity and signer identity, not that the verified code is automatically safe.
 
 PatchProof development continues.
 
