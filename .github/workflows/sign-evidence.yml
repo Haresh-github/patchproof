@@ -1,0 +1,120 @@
+name: PatchProof Signed Evidence
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  sign-evidence:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v4.0.0
+        with:
+          cosign-release: v2.4.1
+
+      - name: Build PatchProof CLI
+        run: go build -o bin/patchproof ./cmd/patchproof
+
+      - name: Generate, sign, and verify evidence
+        id: patchproof
+        run: |
+          set +e
+
+          base_commit=$(git rev-parse HEAD^)
+          head_commit=$(git rev-parse HEAD)
+
+          ./bin/patchproof verify \
+            --repo . \
+            --base "$base_commit" \
+            --head "$head_commit" \
+            --image golang:1.26 \
+            --command "go test ./..." \
+            --timeout 2m \
+            --policy .patchproof/ci-policy.json \
+            --output patchproof-evidence.json
+          patchproof_exit=$?
+
+          evidence_exists=false
+          sign_exit=1
+          signature_verify_exit=1
+
+          if [ -f patchproof-evidence.json ]; then
+            evidence_exists=true
+
+            ./bin/patchproof sign \
+              --evidence patchproof-evidence.json \
+              --bundle patchproof-evidence.sigstore.json \
+              --keyless \
+              --timeout 2m
+            sign_exit=$?
+
+            if [ "$sign_exit" -eq 0 ]; then
+              ./bin/patchproof verify-signature \
+                --evidence patchproof-evidence.json \
+                --bundle patchproof-evidence.sigstore.json \
+                --certificate-identity https://github.com/Haresh-github/patchproof/.github/workflows/sign-evidence.yml@refs/heads/main \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+                --timeout 2m
+              signature_verify_exit=$?
+            fi
+          fi
+
+          echo "patchproof_exit=$patchproof_exit" >> "$GITHUB_OUTPUT"
+          echo "sign_exit=$sign_exit" >> "$GITHUB_OUTPUT"
+          echo "signature_verify_exit=$signature_verify_exit" >> "$GITHUB_OUTPUT"
+          echo "evidence_exists=$evidence_exists" >> "$GITHUB_OUTPUT"
+
+          exit 0
+
+      - name: Upload evidence artifact
+        if: always() && steps.patchproof.outputs.evidence_exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: patchproof-evidence-${{ github.sha }}
+          path: patchproof-evidence.json
+          retention-days: 7
+
+      - name: Upload signature bundle artifact
+        if: always() && steps.patchproof.outputs.sign_exit == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: patchproof-bundle-${{ github.sha }}
+          path: patchproof-evidence.sigstore.json
+          retention-days: 7
+
+      - name: Summarize PatchProof signed evidence
+        if: always()
+        run: |
+          {
+            echo "## PatchProof signed evidence"
+            echo
+            echo "- PatchProof exit: ${{ steps.patchproof.outputs.patchproof_exit }}"
+            echo "- Signing exit: ${{ steps.patchproof.outputs.sign_exit }}"
+            echo "- Signature verification exit: ${{ steps.patchproof.outputs.signature_verify_exit }}"
+            echo "- Evidence artifact: patchproof-evidence-${{ github.sha }}"
+            echo "- Bundle artifact: patchproof-bundle-${{ github.sha }}"
+            echo "- Expected identity: https://github.com/Haresh-github/patchproof/.github/workflows/sign-evidence.yml@refs/heads/main"
+            echo "- Expected issuer: https://token.actions.githubusercontent.com"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail workflow on verification or signing errors
+        if: steps.patchproof.outputs.patchproof_exit != '0' || steps.patchproof.outputs.sign_exit != '0' || steps.patchproof.outputs.signature_verify_exit != '0'
+        run: exit 1

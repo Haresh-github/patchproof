@@ -17,6 +17,7 @@ import (
 	"patchproof/internal/gitdiff"
 	"patchproof/internal/policy"
 	"patchproof/internal/runner"
+	"patchproof/internal/signing"
 )
 
 type changedFile = gitdiff.ChangedFile
@@ -36,7 +37,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("expected a command (available: diff, run, verify)")
+		return errors.New("expected a command (available: diff, run, verify, replay, sign, verify-signature)")
 	}
 
 	switch args[0] {
@@ -48,9 +49,89 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runVerify(args[1:], stdout, stderr)
 	case "replay":
 		return runReplay(args[1:], stdout, stderr)
+	case "sign":
+		return runSign(args[1:], stdout, stderr)
+	case "verify-signature":
+		return runVerifySignature(args[1:], stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
+}
+
+func runSign(args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("sign", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	evidencePath := flags.String("evidence", "", "path to the evidence JSON file to sign")
+	bundlePath := flags.String("bundle", "", "path to write the Sigstore bundle")
+	keyPath := flags.String("key", "", "path to a Cosign private key")
+	keyless := flags.Bool("keyless", false, "use keyless signing")
+	timeout := flags.Duration("timeout", 2*time.Minute, "timeout for Cosign")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+
+	result, err := signing.Sign(context.Background(), signing.SignConfig{
+		EvidencePath: *evidencePath,
+		BundlePath:   *bundlePath,
+		KeyPath:      *keyPath,
+		Keyless:      *keyless,
+		Timeout:      *timeout,
+	})
+	if encodeErr := encodeIndentedJSON(stdout, result); encodeErr != nil {
+		return encodeErr
+	}
+	if err != nil {
+		return err
+	}
+	if result.Status == signing.StatusSigned {
+		return nil
+	}
+	return fmt.Errorf("signing failed with status %q", result.Status)
+}
+
+func runVerifySignature(args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("verify-signature", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	evidencePath := flags.String("evidence", "", "path to the evidence JSON file to verify")
+	bundlePath := flags.String("bundle", "", "path to the Sigstore bundle")
+	keyPath := flags.String("key", "", "path to a Cosign public key")
+	certificateIdentity := flags.String("certificate-identity", "", "expected certificate identity")
+	certificateOIDCIssuer := flags.String("certificate-oidc-issuer", "", "expected OIDC issuer")
+	timeout := flags.Duration("timeout", 2*time.Minute, "timeout for Cosign")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+
+	result, err := signing.Verify(context.Background(), signing.VerifyConfig{
+		EvidencePath:          *evidencePath,
+		BundlePath:            *bundlePath,
+		KeyPath:               *keyPath,
+		CertificateIdentity:   *certificateIdentity,
+		CertificateOIDCIssuer: *certificateOIDCIssuer,
+		Timeout:               *timeout,
+	})
+	if encodeErr := encodeIndentedJSON(stdout, result); encodeErr != nil {
+		return encodeErr
+	}
+	if err != nil {
+		return err
+	}
+	if result.Status == signing.StatusValid {
+		return nil
+	}
+	return fmt.Errorf("signature verification failed with status %q", result.Status)
+}
+
+func encodeIndentedJSON(stdout io.Writer, payload any) error {
+	encoder := json.NewEncoder(stdout)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(payload)
 }
 
 func runDiff(args []string, stdout, stderr io.Writer) error {
