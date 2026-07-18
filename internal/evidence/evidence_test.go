@@ -143,15 +143,15 @@ func TestWriteVerificationReportWritesAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read verification report: %v", err)
 	}
-	if !strings.Contains(string(data), "\"schema_version\": \"1.4\"") {
-		t.Fatalf("verification report = %q, want schema 1.4", string(data))
+	if !strings.Contains(string(data), "\"schema_version\": \"1.5\"") {
+		t.Fatalf("verification report = %q, want schema 1.5", string(data))
 	}
 }
 
-func TestNewVerificationReportUsesSchemaVersion14(t *testing.T) {
+func TestNewVerificationReportUsesSchemaVersion15(t *testing.T) {
 	report := NewVerificationReport("/tmp/repo", "base", "head", nil, Verification{}, Policy{}, Provenance{}, ReplayInputs{})
-	if report.SchemaVersion != "1.4" {
-		t.Fatalf("schema version = %q, want 1.4", report.SchemaVersion)
+	if report.SchemaVersion != "1.5" {
+		t.Fatalf("schema version = %q, want 1.5", report.SchemaVersion)
 	}
 	if report.ImpactAnalysis.SelectionReasons == nil {
 		t.Fatal("impact analysis selection reasons should not be nil")

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -103,7 +104,7 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 }
 
 func dockerArgs(cfg Config) []string {
-	return []string{
+	args := []string{
 		"run",
 		"--rm",
 		"--network", "none",
@@ -117,13 +118,48 @@ func dockerArgs(cfg Config) []string {
 		"--env", "TMPDIR=/tmp",
 		"--env", "GOTMPDIR=/tmp/go-tmp",
 		"--env", "GOCACHE=/tmp/go-cache",
+		"--env", "GOPATH=/tmp/gopath",
+		"--env", "GOMODCACHE=/tmp/gomodcache",
 		"--env", "HOME=/tmp/home",
 		"--env", "PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-		"-v", cfg.Repo + ":/workspace:ro",
+	}
+	if goModCache := hostGoModCache(); goModCache != "" {
+		args = append(args, "-v", goModCache+":/tmp/gomodcache:ro")
+	}
+	args = append(args,
+		"-v", cfg.Repo+":/workspace:ro",
 		"-w", "/workspace",
 		cfg.Image,
 		"/bin/sh",
 		"-lc",
-		fmt.Sprintf("mkdir -p /tmp/go-cache /tmp/go-tmp /tmp/home && cd /workspace && export TMPDIR=/tmp GOTMPDIR=/tmp/go-tmp GOCACHE=/tmp/go-cache HOME=/tmp/home PATH=/usr/local/go/bin:$PATH; %s", cfg.Command),
+		fmt.Sprintf("mkdir -p /tmp/go-cache /tmp/go-tmp /tmp/gopath /tmp/gomodcache /tmp/home && cd /workspace && export TMPDIR=/tmp GOTMPDIR=/tmp/go-tmp GOCACHE=/tmp/go-cache GOPATH=/tmp/gopath GOMODCACHE=/tmp/gomodcache HOME=/tmp/home PATH=/usr/local/go/bin:$PATH; %s", cfg.Command),
+	)
+	return args
+}
+
+func hostGoModCache() string {
+	for _, dir := range []string{
+		strings.TrimSpace(os.Getenv("GOMODCACHE")),
+		filepath.Join(firstPathEntry(os.Getenv("GOPATH")), "pkg", "mod"),
+		filepath.Join(strings.TrimSpace(os.Getenv("HOME")), "go", "pkg", "mod"),
+	} {
+		if dir == "" {
+			continue
+		}
+		info, err := os.Stat(dir)
+		if err == nil && info.IsDir() {
+			return dir
+		}
 	}
+	return ""
+}
+
+func firstPathEntry(pathList string) string {
+	for _, entry := range filepath.SplitList(pathList) {
+		entry = strings.TrimSpace(entry)
+		if entry != "" {
+			return entry
+		}
+	}
+	return ""
 }

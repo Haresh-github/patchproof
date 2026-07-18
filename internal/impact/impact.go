@@ -12,6 +12,10 @@ import (
 	"sort"
 	"strings"
 
+	"go.opentelemetry.io/otel/codes"
+	oteltrace "go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
+
 	"patchproof/internal/gitdiff"
 )
 
@@ -20,7 +24,13 @@ const (
 	ModeCommand               = "command"
 	ModeAutoTestGo            = "auto-test-go"
 	NoAffectedPackagesCommand = "printf 'No affected Go packages selected\n'"
+	tracerName                = "patchproof/impact"
 )
+
+func recordSpanError(span oteltrace.Span, message string) {
+	span.RecordError(errors.New(message))
+	span.SetStatus(codes.Error, message)
+}
 
 type Config struct {
 	Repo               string
@@ -28,6 +38,9 @@ type Config struct {
 	HeadRevision       string
 	ResolvedBaseCommit string
 	ResolvedHeadCommit string
+	// Tracer is optional. When nil, a no-op tracer is used and behavior is
+	// unchanged from before telemetry support was added.
+	Tracer oteltrace.Tracer
 }
 
 type Report struct {
@@ -101,6 +114,13 @@ func (a Analyzer) Analyze(ctx context.Context, cfg Config) (Result, func() error
 		return Result{}, nil, errors.New("--head is required")
 	}
 
+	tracer := cfg.Tracer
+	if tracer == nil {
+		tracer = noop.NewTracerProvider().Tracer(tracerName)
+	}
+	ctx, analyzeSpan := tracer.Start(ctx, "impact.analyze")
+	defer analyzeSpan.End()
+
 	createWorktreeFn := a.CreateDetachedWorktree
 	if createWorktreeFn == nil {
 		createWorktreeFn = createDetachedWorktree
@@ -123,6 +143,7 @@ func (a Analyzer) Analyze(ctx context.Context, cfg Config) (Result, func() error
 		var err error
 		resolvedBase, err = resolveRevisionFn(cfg.Repo, cfg.BaseRevision)
 		if err != nil {
+			recordSpanError(analyzeSpan, "revision resolution failed")
 			return Result{}, nil, err
 		}
 	}
@@ -131,24 +152,32 @@ func (a Analyzer) Analyze(ctx context.Context, cfg Config) (Result, func() error
 		var err error
 		resolvedHead, err = resolveRevisionFn(cfg.Repo, cfg.HeadRevision)
 		if err != nil {
+			recordSpanError(analyzeSpan, "revision resolution failed")
 			return Result{}, nil, err
 		}
 	}
 
-	worktreePath, cleanup, err := createWorktreeFn(ctx, cfg.Repo, resolvedHead)
+	worktreeCtx, worktreeSpan := tracer.Start(ctx, "worktree.create")
+	worktreePath, cleanup, err := createWorktreeFn(worktreeCtx, cfg.Repo, resolvedHead)
 	if err != nil {
+		recordSpanError(worktreeSpan, "worktree creation failed")
+		worktreeSpan.End()
+		recordSpanError(analyzeSpan, "worktree creation failed")
 		return Result{}, nil, err
 	}
+	worktreeSpan.End()
 
 	files, err := changedFilesFn(cfg.Repo, resolvedBase, resolvedHead)
 	if err != nil {
 		_ = cleanup()
+		recordSpanError(analyzeSpan, "changed files lookup failed")
 		return Result{}, nil, err
 	}
 
 	graph, graphErr := listPackagesFn(ctx, worktreePath)
 	if graphErr != nil && len(graph.Packages) == 0 {
 		_ = cleanup()
+		recordSpanError(analyzeSpan, "package graph load failed")
 		return Result{}, nil, fmt.Errorf("load package graph: %w", graphErr)
 	}
 
@@ -166,6 +195,10 @@ func (a Analyzer) Analyze(ctx context.Context, cfg Config) (Result, func() error
 		result.Report.AffectedPackages = cloneAndSortStrings(allImportPaths(graph.Packages))
 		result.Report.SelectionReasons = reasonsForFallback(result.Report.SelectedTestPackages, result.Report.FallbackReason)
 		result.GeneratedTestCommand = BuildTestCommand(result.Report.SelectedTestPackages)
+	}
+
+	if result.Report.FallbackToAllPackages {
+		analyzeSpan.AddEvent("fallback to all Go packages")
 	}
 
 	return result, cleanup, nil

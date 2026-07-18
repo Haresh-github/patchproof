@@ -225,7 +225,7 @@ When a policy evaluation fails, PatchProof still writes the evidence JSON report
 
 ```json
 {
-  "schema_version": "1.4",
+  "schema_version": "1.5",
   "run_id": "0123456789abcdef0123456789abcdef",
   "created_at": "2026-07-17T12:34:56.789012345Z",
   "completed_at": "2026-07-17T12:35:00.123456789Z",
@@ -300,6 +300,11 @@ When a policy evaluation fails, PatchProof still writes the evidence JSON report
     "resolved_base_commit": "0123456789abcdef0123456789abcdef01234567",
     "resolved_head_commit": "89abcdef0123456789abcdef0123456789abcdef",
     "resolved_container_image": "golang:1.26"
+  },
+  "telemetry": {
+    "enabled": false,
+    "service_name": "patchproof",
+    "export_status": "disabled"
   }
 }
 ```
@@ -350,6 +355,86 @@ Replay compares the observable result fields that matter for reproducibility:
 - overall status
 
 PatchProof does not compare timestamps, durations, stdout, or stderr exactly because those values may legitimately vary between runs.
+
+## Distributed tracing (OpenTelemetry)
+
+The `verify` and `replay` commands support optional OpenTelemetry distributed tracing. Telemetry is **disabled by default** and never changes the outcome of verification, replay, or policy evaluation, even if the trace collector is unreachable.
+
+### Enabling telemetry
+
+Add `--otel-endpoint` to a `verify` or `replay` invocation to enable tracing:
+
+```sh
+go run ./cmd/patchproof verify \
+  --repo . \
+  --base HEAD~1 \
+  --head HEAD \
+  --image golang:1.26 \
+  --command "go test ./..." \
+  --timeout 2m \
+  --output evidence.json \
+  --otel-endpoint localhost:4317 \
+  --otel-insecure
+```
+
+Available flags (verify and replay only):
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--otel-endpoint` | `""` (disabled) | OTLP/gRPC collector endpoint, e.g. `localhost:4317`. Telemetry is enabled only when this is set. |
+| `--otel-insecure` | `false` | Disables TLS for the OTLP/gRPC connection. Use this for a local collector without TLS. |
+| `--otel-service-name` | `patchproof` | Service name reported in traces. |
+| `--otel-sample-rate` | `1.0` | Fraction of traces to sample, between `0` and `1`. |
+
+### Running a local Jaeger collector
+
+A local, in-memory-only Jaeger instance is provided for manual trace inspection:
+
+```sh
+docker compose -f observability/docker-compose.yml up -d
+```
+
+Then run `verify` or `replay` with `--otel-endpoint localhost:4317 --otel-insecure`, and open the Jaeger UI at [http://localhost:16686](http://localhost:16686) to inspect the trace. Jaeger's storage is in-memory only: traces are lost when the container stops.
+
+### Spans
+
+Each `verify` or `replay` run produces a root span (`patchproof.verify` or `patchproof.replay`) with child spans for the major steps:
+
+- `git.resolve_revisions`
+- `git.diff`
+- `worktree.create` / `impact.analyze`
+- `docker.resolve_image`
+- `docker.run`
+- `policy.evaluate`
+- `evidence.write`
+- `worktree.cleanup`
+
+Policy findings are recorded as `policy warning` / `policy error` span events, and a `verification timeout` event is recorded when the Docker command times out.
+
+### Safe data only
+
+Spans and their attributes never include: full filesystem paths, repository directory names (only a sanitized identifier), credentials, environment variables, command stdout/stderr, source code contents, or full OTLP endpoint URLs (only the sanitized host and port). Error information recorded on spans is limited to short, static, descriptive messages.
+
+### Evidence
+
+When telemetry is enabled, the evidence report includes a `telemetry` object recording whether telemetry was enabled, the service name, the trace ID, the root span ID, and the export status (`disabled`, `configured`, `exported`, or `export_failed`):
+
+```json
+{
+  "telemetry": {
+    "enabled": true,
+    "service_name": "patchproof",
+    "trace_id": "0123456789abcdef0123456789abcdef",
+    "root_span_id": "0123456789abcdef",
+    "export_status": "exported",
+    "endpoint": "localhost:4317"
+  }
+}
+```
+
+### Troubleshooting
+
+If the configured collector is unreachable, PatchProof prints a one-line warning to stderr, records `export_status: "export_failed"` in the evidence report, and otherwise completes the `verify` or `replay` run normally.
 
 ## Signed evidence bundles
 

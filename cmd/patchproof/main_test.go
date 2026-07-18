@@ -173,7 +173,7 @@ func TestVerifyCommandWritesEvidenceForPassingRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verify run: %v", err)
 	}
-	if !strings.Contains(stdout.String(), "\"schema_version\": \"1.4\"") {
+	if !strings.Contains(stdout.String(), "\"schema_version\": \"1.5\"") {
 		t.Fatalf("stdout = %q, want verification schema version", stdout.String())
 	}
 
@@ -188,8 +188,8 @@ func TestVerifyCommandWritesEvidenceForPassingRun(t *testing.T) {
 	if payload["status"] != "passed" {
 		t.Fatalf("status = %v, want passed", payload["status"])
 	}
-	if payload["schema_version"] != "1.4" {
-		t.Fatalf("schema_version = %v, want 1.4", payload["schema_version"])
+	if payload["schema_version"] != "1.5" {
+		t.Fatalf("schema_version = %v, want 1.5", payload["schema_version"])
 	}
 	if payload["verification"] == nil {
 		t.Fatal("verification object missing")
@@ -256,8 +256,8 @@ func TestVerifyCommandWritesEvidenceWithPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read evidence file: %v", err)
 	}
-	if !strings.Contains(string(data), "\"schema_version\": \"1.4\"") {
-		t.Fatalf("evidence = %q, want schema version 1.4", string(data))
+	if !strings.Contains(string(data), "\"schema_version\": \"1.5\"") {
+		t.Fatalf("evidence = %q, want schema version 1.5", string(data))
 	}
 	if !strings.Contains(string(data), "\"status\": \"policy_failed\"") {
 		t.Fatalf("evidence = %q, want policy_failed status", string(data))
@@ -382,8 +382,8 @@ func TestVerifyCommandUsesAutomaticTestSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read evidence: %v", err)
 	}
-	if !strings.Contains(string(data), "\"schema_version\": \"1.4\"") {
-		t.Fatalf("evidence = %q, want schema version 1.4", string(data))
+	if !strings.Contains(string(data), "\"schema_version\": \"1.5\"") {
+		t.Fatalf("evidence = %q, want schema version 1.5", string(data))
 	}
 	if !strings.Contains(string(data), "\"impact_analysis\"") {
 		t.Fatalf("evidence = %q, want impact analysis", string(data))
