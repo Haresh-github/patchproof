@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -172,7 +173,7 @@ func TestVerifyCommandWritesEvidenceForPassingRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verify run: %v", err)
 	}
-	if !strings.Contains(stdout.String(), "\"schema_version\": \"1.2\"") {
+	if !strings.Contains(stdout.String(), "\"schema_version\": \"1.3\"") {
 		t.Fatalf("stdout = %q, want verification schema version", stdout.String())
 	}
 
@@ -187,8 +188,8 @@ func TestVerifyCommandWritesEvidenceForPassingRun(t *testing.T) {
 	if payload["status"] != "passed" {
 		t.Fatalf("status = %v, want passed", payload["status"])
 	}
-	if payload["schema_version"] != "1.2" {
-		t.Fatalf("schema_version = %v, want 1.2", payload["schema_version"])
+	if payload["schema_version"] != "1.3" {
+		t.Fatalf("schema_version = %v, want 1.3", payload["schema_version"])
 	}
 	if payload["verification"] == nil {
 		t.Fatal("verification object missing")
@@ -255,8 +256,8 @@ func TestVerifyCommandWritesEvidenceWithPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read evidence file: %v", err)
 	}
-	if !strings.Contains(string(data), "\"schema_version\": \"1.2\"") {
-		t.Fatalf("evidence = %q, want schema version 1.2", string(data))
+	if !strings.Contains(string(data), "\"schema_version\": \"1.3\"") {
+		t.Fatalf("evidence = %q, want schema version 1.3", string(data))
 	}
 	if !strings.Contains(string(data), "\"status\": \"policy_failed\"") {
 		t.Fatalf("evidence = %q, want policy_failed status", string(data))
@@ -373,6 +374,216 @@ func TestVerifyCommandSupportsPathsWithSpaces(t *testing.T) {
 	}
 	if _, err := os.Stat(outputPath); err != nil {
 		t.Fatalf("stat evidence output: %v", err)
+	}
+}
+
+func TestResolveRevisionUsesFullCommitHash(t *testing.T) {
+	repo := newTestRepo(t)
+	commit, err := resolveRevision(repo, "HEAD")
+	if err != nil {
+		t.Fatalf("resolve revision: %v", err)
+	}
+	if _, err := hex.DecodeString(commit); err != nil {
+		t.Fatalf("resolveRevision returned non-hex commit %q: %v", commit, err)
+	}
+	if len(commit) != 40 {
+		t.Fatalf("resolveRevision returned commit length %d, want 40", len(commit))
+	}
+}
+
+func TestReplayCommandMatchesOriginalRun(t *testing.T) {
+	repo := newTestRepo(t)
+	base := git(t, repo, "rev-parse", "HEAD")
+	writeFile(t, repo, "app.txt", "hello\n")
+	git(t, repo, "add", "app.txt")
+	git(t, repo, "commit", "-m", "head")
+	head := git(t, repo, "rev-parse", "HEAD")
+
+	originalOutput := filepath.Join(t.TempDir(), "original-evidence.json")
+	replayOutput := filepath.Join(t.TempDir(), "replay-evidence.json")
+
+	prev := runDockerVerification
+	runDockerVerification = func(ctx context.Context, cfg runner.Config) (runner.Result, error) {
+		return runner.Result{Status: "passed", ExitCode: 0, Stdout: "ok", Stderr: "", StartedAt: time.Now().UTC(), CompletedAt: time.Now().UTC(), Duration: "1s"}, nil
+	}
+	defer func() { runDockerVerification = prev }()
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	if err := run([]string{"verify", "--repo", repo, "--base", base, "--head", head, "--image", "golang:1.26", "--command", "go test ./...", "--timeout", "1s", "--output", originalOutput}, &stdout, &stderr); err != nil {
+		t.Fatalf("verify run: %v", err)
+	}
+
+	var replayStdout bytes.Buffer
+	var replayStderr bytes.Buffer
+	if err := run([]string{"replay", "--repo", repo, "--evidence", originalOutput, "--output", replayOutput}, &replayStdout, &replayStderr); err != nil {
+		t.Fatalf("replay run: %v", err)
+	}
+	if !strings.Contains(replayStdout.String(), "\"status\": \"matched\"") {
+		t.Fatalf("replay stdout = %q, want matched status", replayStdout.String())
+	}
+}
+
+func TestReplayCommandPreservesOriginalRepositoryAndRevisions(t *testing.T) {
+	repo := newTestRepo(t)
+	base := git(t, repo, "rev-parse", "HEAD")
+	writeFile(t, repo, "app.txt", "hello\n")
+	git(t, repo, "add", "app.txt")
+	git(t, repo, "commit", "-m", "head")
+	head := git(t, repo, "rev-parse", "HEAD")
+
+	originalOutput := filepath.Join(t.TempDir(), "original-evidence.json")
+	replayOutput := filepath.Join(t.TempDir(), "replay-evidence.json")
+
+	prev := runDockerVerification
+	runDockerVerification = func(ctx context.Context, cfg runner.Config) (runner.Result, error) {
+		return runner.Result{Status: "passed", ExitCode: 0, Stdout: "ok", Stderr: "", StartedAt: time.Now().UTC(), CompletedAt: time.Now().UTC(), Duration: "1s"}, nil
+	}
+	defer func() { runDockerVerification = prev }()
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	if err := run([]string{"verify", "--repo", repo, "--base", base, "--head", head, "--image", "golang:1.26", "--command", "go test ./...", "--timeout", "1s", "--output", originalOutput}, &stdout, &stderr); err != nil {
+		t.Fatalf("verify run: %v", err)
+	}
+
+	if err := run([]string{"replay", "--repo", repo, "--evidence", originalOutput, "--output", replayOutput}, &stdout, &stderr); err != nil {
+		t.Fatalf("replay run: %v", err)
+	}
+
+	data, err := os.ReadFile(replayOutput)
+	if err != nil {
+		t.Fatalf("read replay evidence: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil {
+		t.Fatalf("decode replay evidence: %v", err)
+	}
+	if payload["repository"] != repo {
+		t.Fatalf("repository = %v, want %q", payload["repository"], repo)
+	}
+	if payload["base_revision"] != base {
+		t.Fatalf("base_revision = %v, want %q", payload["base_revision"], base)
+	}
+	if payload["head_revision"] != head {
+		t.Fatalf("head_revision = %v, want %q", payload["head_revision"], head)
+	}
+}
+
+func TestReplayCommandRejectsUnsupportedSchemaVersion(t *testing.T) {
+	repo := newTestRepo(t)
+	evidencePath := filepath.Join(t.TempDir(), "evidence.json")
+	if err := os.WriteFile(evidencePath, []byte(`{"schema_version":"1.2"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	err := run([]string{"replay", "--repo", repo, "--evidence", evidencePath, "--output", filepath.Join(t.TempDir(), "replay.json")}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("expected unsupported schema version error")
+	}
+	if !strings.Contains(err.Error(), "unsupported schema version") {
+		t.Fatalf("error = %v, want unsupported schema version", err)
+	}
+}
+
+func TestReplayCommandRejectsMissingReplayInputs(t *testing.T) {
+	repo := newTestRepo(t)
+	evidencePath := filepath.Join(t.TempDir(), "evidence.json")
+	baseCommit := git(t, repo, "rev-parse", "HEAD")
+	payload := `{"schema_version":"1.3","run_id":"abc","created_at":"2026-07-17T00:00:00Z","completed_at":"2026-07-17T00:00:01Z","duration":"1s","status":"passed","repository":"` + repo + `","base_revision":"HEAD","head_revision":"HEAD","changed_files":[],"verification":{"image":"golang:1.26","command":"go test ./...","started_at":"2026-07-17T00:00:00Z","completed_at":"2026-07-17T00:00:01Z","duration":"1s","exit_code":0,"stdout":"","stderr":"","timed_out":false,"status":"passed"},"provenance":{"requested_base_revision":"HEAD","requested_head_revision":"HEAD","resolved_base_commit":"` + baseCommit + `","resolved_head_commit":"` + baseCommit + `","requested_image":"golang:1.26","resolved_image_reference":"golang:1.26","image_id":"sha256:abc","docker_version":"24.0"},"policy":{"status":"passed","evaluated_at":"2026-07-17T00:00:01Z","warning_count":0,"error_count":0,"findings":[]},"replay_inputs":{"command":"go test ./...","resolved_base_commit":"` + baseCommit + `","resolved_head_commit":"` + baseCommit + `"}}`
+	if err := os.WriteFile(evidencePath, []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	err := run([]string{"replay", "--repo", repo, "--evidence", evidencePath, "--output", filepath.Join(t.TempDir(), "replay.json")}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("expected missing replay inputs error")
+	}
+	if !strings.Contains(err.Error(), "missing replay inputs") {
+		t.Fatalf("error = %v, want missing replay inputs", err)
+	}
+}
+
+func TestReplayCommandRejectsMalformedJSON(t *testing.T) {
+	repo := newTestRepo(t)
+	evidencePath := filepath.Join(t.TempDir(), "evidence.json")
+	if err := os.WriteFile(evidencePath, []byte(`{"schema_version":`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	err := run([]string{"replay", "--repo", repo, "--evidence", evidencePath, "--output", filepath.Join(t.TempDir(), "replay.json")}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("expected malformed JSON error")
+	}
+	if !strings.Contains(err.Error(), "malformed JSON") {
+		t.Fatalf("error = %v, want malformed JSON", err)
+	}
+}
+
+func TestReplayCommandReportsMismatchedReplay(t *testing.T) {
+	repo := newTestRepo(t)
+	evidencePath := filepath.Join(t.TempDir(), "evidence.json")
+	baseCommit := git(t, repo, "rev-parse", "HEAD")
+	payload := `{"schema_version":"1.3","run_id":"abc","created_at":"2026-07-17T00:00:00Z","completed_at":"2026-07-17T00:00:01Z","duration":"1s","status":"passed","repository":"` + repo + `","base_revision":"HEAD","head_revision":"HEAD","changed_files":[],"verification":{"image":"golang:1.26","command":"go test ./...","started_at":"2026-07-17T00:00:00Z","completed_at":"2026-07-17T00:00:01Z","duration":"1s","exit_code":0,"stdout":"","stderr":"","timed_out":false,"status":"passed"},"provenance":{"requested_base_revision":"HEAD","requested_head_revision":"HEAD","resolved_base_commit":"` + baseCommit + `","resolved_head_commit":"` + baseCommit + `","requested_image":"golang:1.26","resolved_image_reference":"golang:1.26","image_id":"sha256:abc","docker_version":"24.0"},"policy":{"status":"passed","evaluated_at":"2026-07-17T00:00:01Z","warning_count":0,"error_count":0,"findings":[]},"replay_inputs":{"command":"go test ./...","timeout":"1s","resolved_base_commit":"` + baseCommit + `","resolved_head_commit":"` + baseCommit + `","resolved_container_image":"golang:1.26"}}`
+	if err := os.WriteFile(evidencePath, []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prev := runDockerVerification
+	runDockerVerification = func(ctx context.Context, cfg runner.Config) (runner.Result, error) {
+		return runner.Result{Status: "failed", ExitCode: 1, Stdout: "", Stderr: "boom", StartedAt: time.Now().UTC(), CompletedAt: time.Now().UTC(), Duration: "1s"}, nil
+	}
+	defer func() { runDockerVerification = prev }()
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	err := run([]string{"replay", "--repo", repo, "--evidence", evidencePath, "--output", filepath.Join(t.TempDir(), "replay.json")}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "replay mismatch") {
+		t.Fatalf("error = %v, want replay mismatch", err)
+	}
+}
+
+func TestReplayCommandSupportsRepoAndOutputPathsWithSpaces(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "patch proof repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "init")
+	git(t, repo, "config", "user.name", "PatchProof Test")
+	git(t, repo, "config", "user.email", "patchproof@example.com")
+	writeFile(t, repo, "README.md", "hello\n")
+	git(t, repo, "add", ".")
+	git(t, repo, "commit", "-m", "initial")
+	base := git(t, repo, "rev-parse", "HEAD")
+	writeFile(t, repo, "second.txt", "hello\n")
+	git(t, repo, "add", "second.txt")
+	git(t, repo, "commit", "-m", "head")
+	head := git(t, repo, "rev-parse", "HEAD")
+
+	outputDir := filepath.Join(t.TempDir(), "output dir")
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	originalOutput := filepath.Join(outputDir, "original evidence.json")
+	replayOutput := filepath.Join(outputDir, "replay evidence.json")
+
+	prev := runDockerVerification
+	runDockerVerification = func(ctx context.Context, cfg runner.Config) (runner.Result, error) {
+		return runner.Result{Status: "passed", ExitCode: 0, Stdout: "ok", Stderr: "", StartedAt: time.Now().UTC(), CompletedAt: time.Now().UTC(), Duration: "1s"}, nil
+	}
+	defer func() { runDockerVerification = prev }()
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	if err := run([]string{"verify", "--repo", repo, "--base", base, "--head", head, "--image", "golang:1.26", "--command", "go test ./...", "--timeout", "1s", "--output", originalOutput}, &stdout, &stderr); err != nil {
+		t.Fatalf("verify run: %v", err)
+	}
+	if err := run([]string{"replay", "--repo", repo, "--evidence", originalOutput, "--output", replayOutput}, &stdout, &stderr); err != nil {
+		t.Fatalf("replay run: %v", err)
+	}
+	if _, err := os.Stat(replayOutput); err != nil {
+		t.Fatalf("stat replay output: %v", err)
 	}
 }
 
