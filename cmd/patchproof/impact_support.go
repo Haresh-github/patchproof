@@ -11,19 +11,22 @@ import (
 	"strings"
 	"time"
 
+	oteltrace "go.opentelemetry.io/otel/trace"
+
 	"patchproof/internal/evidence"
 	"patchproof/internal/impact"
 )
 
 var defaultImpactAnalyzer = impact.NewAnalyzer()
 
-func analyzeImpact(ctx context.Context, repo, base, head, resolvedBase, resolvedHead string) (impact.Result, func() error, error) {
+func analyzeImpact(ctx context.Context, repo, base, head, resolvedBase, resolvedHead string, tracer oteltrace.Tracer) (impact.Result, func() error, error) {
 	return defaultImpactAnalyzer.Analyze(ctx, impact.Config{
 		Repo:               repo,
 		BaseRevision:       base,
 		HeadRevision:       head,
 		ResolvedBaseCommit: resolvedBase,
 		ResolvedHeadCommit: resolvedHead,
+		Tracer:             tracer,
 	})
 }
 
@@ -72,7 +75,7 @@ func runImpact(args []string, stdout, stderr io.Writer) (err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	result, cleanup, err := analyzeImpact(ctx, *repo, *base, *head, resolvedBase, resolvedHead)
+	result, cleanup, err := analyzeImpact(ctx, *repo, *base, *head, resolvedBase, resolvedHead, nil)
 	if cleanup != nil {
 		defer func() {
 			if cleanupErr := cleanup(); cleanupErr != nil && err == nil {
@@ -114,7 +117,7 @@ func cloneStringMap(values map[string][]string) map[string][]string {
 }
 
 func runImpactAnalysis(ctx context.Context, repo, base, head, resolvedBase, resolvedHead string) (impact.Result, func() error, error) {
-	return analyzeImpact(ctx, repo, base, head, resolvedBase, resolvedHead)
+	return analyzeImpact(ctx, repo, base, head, resolvedBase, resolvedHead, nil)
 }
 
 func autoTestGoCommand(result impact.Result) string {

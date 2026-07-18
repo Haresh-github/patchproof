@@ -1,0 +1,18 @@
+# Local Jaeger instance for PatchProof distributed tracing.
+#
+# This starts an all-in-one Jaeger 2.x instance with in-memory storage only.
+# Traces are not persisted across restarts; this is intended for local
+# development and manual inspection only, not for production trace storage.
+#
+# Usage:
+#   docker compose -f observability/docker-compose.yml up
+#
+# Then open the Jaeger UI at http://localhost:16686 and run PatchProof with:
+#   --otel-endpoint localhost:4317 --otel-insecure
+services:
+  jaeger:
+    image: cr.jaegertracing.io/jaegertracing/jaeger:2.19.0
+    ports:
+      - "16686:16686" # Jaeger UI
+      - "4317:4317" # OTLP gRPC receiver
+      - "4318:4318" # OTLP HTTP receiver

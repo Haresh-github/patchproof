@@ -13,12 +13,16 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	oteltrace "go.opentelemetry.io/otel/trace"
+
 	"patchproof/internal/evidence"
 	"patchproof/internal/gitdiff"
 	"patchproof/internal/impact"
 	"patchproof/internal/policy"
 	"patchproof/internal/runner"
 	"patchproof/internal/signing"
+	"patchproof/internal/telemetry"
 )
 
 type changedFile = gitdiff.ChangedFile
@@ -243,6 +247,7 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 	timeout := flags.Duration("timeout", 2*time.Minute, "timeout for the container command")
 	output := flags.String("output", "", "path to write verification evidence JSON")
 	policyPath := flags.String("policy", "", "optional path to a JSON policy file")
+	otel := registerOtelFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -272,25 +277,57 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 	if *timeout <= 0 {
 		return errors.New("--timeout must be greater than zero")
 	}
+	telemetryConfig := otel.config()
+	if err := telemetryConfig.Validate(); err != nil {
+		return err
+	}
+
+	tel := telemetry.Start(context.Background(), telemetryConfig, stderr)
+	rootCtx, rootSpan := tel.Tracer().Start(context.Background(), "patchproof.verify")
+	rootSpan.SetAttributes(attribute.String("patchproof.repository", telemetry.SanitizeRepositoryIdentity(*repo)))
+	telemetryFinalized := false
+	defer func() {
+		if !telemetryFinalized && retErr != nil {
+			telemetry.RecordError(rootSpan, "verify workflow failed")
+		}
+		rootSpan.End()
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), telemetryShutdownTimeout)
+		defer shutdownCancel()
+		if shutdownErr := tel.Shutdown(shutdownCtx); shutdownErr != nil {
+			fmt.Fprintln(stderr, "patchproof: telemetry export warning: failed to export trace data")
+		}
+	}()
 
 	if err := validateRepository(*repo); err != nil {
 		return err
 	}
+
+	_, resolveSpan := tel.Tracer().Start(rootCtx, "git.resolve_revisions")
 	if err := validateRevision(*repo, *base, "base"); err != nil {
+		telemetry.RecordError(resolveSpan, "revision resolution failed")
+		resolveSpan.End()
 		return err
 	}
 	if err := validateRevision(*repo, *head, "head"); err != nil {
+		telemetry.RecordError(resolveSpan, "revision resolution failed")
+		resolveSpan.End()
 		return err
 	}
 
 	resolvedBase, err := resolveRevision(*repo, *base)
 	if err != nil {
+		telemetry.RecordError(resolveSpan, "revision resolution failed")
+		resolveSpan.End()
 		return err
 	}
 	resolvedHead, err := resolveRevision(*repo, *head)
 	if err != nil {
+		telemetry.RecordError(resolveSpan, "revision resolution failed")
+		resolveSpan.End()
 		return err
 	}
+	resolveSpan.SetAttributes(attribute.String("git.base_commit", resolvedBase), attribute.String("git.head_commit", resolvedHead))
+	resolveSpan.End()
 
 	var policyConfig policy.Config
 	var policyFile string
@@ -303,22 +340,33 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		policyFile = *policyPath
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	ctx, cancel := context.WithTimeout(rootCtx, *timeout)
 	defer cancel()
 
+	_, diffSpan := tel.Tracer().Start(ctx, "git.diff")
 	files, err := gitChangedFiles(*repo, resolvedBase, resolvedHead)
 	if err != nil {
+		telemetry.RecordError(diffSpan, "git diff failed")
+		diffSpan.End()
 		return err
 	}
+	diffSpan.SetAttributes(attribute.Int("git.changed_file_count", len(files)))
+	diffSpan.End()
 
-	impactResult, cleanup, err := analyzeImpact(ctx, *repo, *base, *head, resolvedBase, resolvedHead)
+	impactResult, cleanup, err := analyzeImpact(ctx, *repo, *base, *head, resolvedBase, resolvedHead, tel.Tracer())
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if cleanupErr := cleanup(); cleanupErr != nil && retErr == nil {
-			retErr = cleanupErr
+		_, cleanupSpan := tel.Tracer().Start(rootCtx, "worktree.cleanup")
+		if cleanupErr := cleanup(); cleanupErr != nil {
+			cleanupSpan.AddEvent("cleanup failure")
+			telemetry.RecordError(cleanupSpan, "worktree cleanup failed")
+			if retErr == nil {
+				retErr = cleanupErr
+			}
 		}
+		cleanupSpan.End()
 	}()
 
 	selectedCommand := strings.TrimSpace(*command)
@@ -329,6 +377,7 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 	}
 
 	verificationStarted := time.Now().UTC()
+	_, dockerRunSpan := tel.Tracer().Start(ctx, "docker.run")
 	result, runnerErr := runDockerVerification(ctx, runner.Config{
 		Repo:    impactResult.WorktreePath,
 		Image:   *image,
@@ -336,6 +385,17 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		Timeout: *timeout,
 	})
 	verificationCompleted := time.Now().UTC()
+	if result.TimedOut {
+		dockerRunSpan.AddEvent("verification timeout")
+	}
+	if runnerErr != nil {
+		telemetry.RecordError(dockerRunSpan, "docker run failed")
+	}
+	dockerRunSpan.SetAttributes(
+		attribute.String("verification.status", result.Status),
+		attribute.Int("verification.exit_code", result.ExitCode),
+	)
+	dockerRunSpan.End()
 
 	provenance := evidence.Provenance{
 		RequestedBaseRevision:  *base,
@@ -345,12 +405,19 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		RequestedImage:         *image,
 		ResolvedImageReference: *image,
 	}
+	_, resolveImageSpan := tel.Tracer().Start(ctx, "docker.resolve_image")
 	if imageInfo, infoErr := inspectDockerImage(ctx, *image); infoErr == nil {
 		provenance.ResolvedImageReference = imageInfo.Reference
 		provenance.ImageID = imageInfo.ID
 		provenance.ImageDigest = imageInfo.Digest
 		provenance.DockerVersion = imageInfo.Version
+		if imageInfo.Digest != "" {
+			resolveImageSpan.SetAttributes(attribute.String("docker.image_digest", imageInfo.Digest))
+		}
+	} else {
+		telemetry.RecordError(resolveImageSpan, "docker image resolution failed")
 	}
+	resolveImageSpan.End()
 
 	var normalizedPolicy map[string]any
 	policyHash := ""
@@ -375,10 +442,25 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		verificationCompletedAt = result.CompletedAt.UTC()
 	}
 
+	_, policySpan := tel.Tracer().Start(ctx, "policy.evaluate")
 	policyResult, policyErr := policyConfig.Evaluate(changedFilePaths(files), verificationStatus)
 	if policyErr != nil {
+		telemetry.RecordError(policySpan, "policy evaluation failed")
+		policySpan.End()
 		return policyErr
 	}
+	for _, finding := range policyResult.Findings {
+		policySpan.AddEvent(policyFindingEventName(finding.Severity), oteltrace.WithAttributes(
+			attribute.String("policy.rule_id", finding.RuleID),
+			attribute.String("policy.severity", finding.Severity),
+		))
+	}
+	policySpan.SetAttributes(
+		attribute.String("policy.status", policyResult.Status),
+		attribute.Int("policy.warning_count", policyResult.WarningCount),
+		attribute.Int("policy.error_count", policyResult.ErrorCount),
+	)
+	policySpan.End()
 
 	report := evidence.NewVerificationReport(
 		*repo,
@@ -428,9 +510,25 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		report.Status = "policy_failed"
 	}
 
+	rootSpan.SetAttributes(verifyReportAttributes(report)...)
+	if report.Status == "passed" {
+		telemetry.SetOK(rootSpan)
+	} else {
+		telemetry.RecordError(rootSpan, report.Status)
+	}
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), telemetryShutdownTimeout)
+	tel.Flush(flushCtx)
+	flushCancel()
+	report.Telemetry = toEvidenceTelemetry(tel.Evidence(rootSpan))
+	telemetryFinalized = true
+
+	_, writeSpan := tel.Tracer().Start(rootCtx, "evidence.write")
 	if writeErr := evidence.WriteVerificationReport(*output, report); writeErr != nil {
+		telemetry.RecordError(writeSpan, "evidence write failed")
+		writeSpan.End()
 		return fmt.Errorf("write evidence report: %w", writeErr)
 	}
+	writeSpan.End()
 
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
@@ -450,12 +548,13 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 	return fmt.Errorf("verification failed with status %q", result.Status)
 }
 
-func runReplay(args []string, stdout, stderr io.Writer) error {
+func runReplay(args []string, stdout, stderr io.Writer) (retErr error) {
 	flags := flag.NewFlagSet("replay", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	repo := flags.String("repo", ".", "path to the Git repository")
 	evidencePath := flags.String("evidence", "", "path to a previous verification evidence file")
 	output := flags.String("output", "", "path to write replay evidence JSON")
+	otel := registerOtelFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -474,6 +573,27 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("%s is required", pair.name)
 		}
 	}
+	telemetryConfig := otel.config()
+	if err := telemetryConfig.Validate(); err != nil {
+		return err
+	}
+
+	tel := telemetry.Start(context.Background(), telemetryConfig, stderr)
+	rootCtx, rootSpan := tel.Tracer().Start(context.Background(), "patchproof.replay")
+	rootSpan.SetAttributes(attribute.String("patchproof.repository", telemetry.SanitizeRepositoryIdentity(*repo)))
+	telemetryFinalized := false
+	defer func() {
+		if !telemetryFinalized && retErr != nil {
+			telemetry.RecordError(rootSpan, "replay workflow failed")
+		}
+		rootSpan.End()
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), telemetryShutdownTimeout)
+		defer shutdownCancel()
+		if shutdownErr := tel.Shutdown(shutdownCtx); shutdownErr != nil {
+			fmt.Fprintln(stderr, "patchproof: telemetry export warning: failed to export trace data")
+		}
+	}()
+
 	if err := validateRepository(*repo); err != nil {
 		return err
 	}
@@ -489,7 +609,7 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 	if err := json.Unmarshal(data, &report); err != nil {
 		return fmt.Errorf("malformed JSON: %w", err)
 	}
-	if report.SchemaVersion != "1.3" && report.SchemaVersion != "1.4" {
+	if report.SchemaVersion != "1.3" && report.SchemaVersion != "1.4" && report.SchemaVersion != "1.5" {
 		return fmt.Errorf("unsupported schema version %q", report.SchemaVersion)
 	}
 	if report.Provenance.ResolvedBaseCommit == "" || report.Provenance.ResolvedHeadCommit == "" {
@@ -523,14 +643,22 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 	if resolvedBase == "" || resolvedHead == "" {
 		return errors.New("unavailable Git commit")
 	}
+
+	_, resolveSpan := tel.Tracer().Start(rootCtx, "git.resolve_revisions")
 	if _, err := exec.CommandContext(context.Background(), "git", "-C", *repo, "rev-parse", "--verify", resolvedBase+"^{commit}").CombinedOutput(); err != nil {
+		telemetry.RecordError(resolveSpan, "revision resolution failed")
+		resolveSpan.End()
 		return errors.New("unavailable Git commit")
 	}
 	if _, err := exec.CommandContext(context.Background(), "git", "-C", *repo, "rev-parse", "--verify", resolvedHead+"^{commit}").CombinedOutput(); err != nil {
+		telemetry.RecordError(resolveSpan, "revision resolution failed")
+		resolveSpan.End()
 		return errors.New("unavailable Git commit")
 	}
+	resolveSpan.SetAttributes(attribute.String("git.base_commit", resolvedBase), attribute.String("git.head_commit", resolvedHead))
+	resolveSpan.End()
 
-	ctx, cancel := context.WithTimeout(context.Background(), parseDuration(report.ReplayInputs.Timeout))
+	ctx, cancel := context.WithTimeout(rootCtx, parseDuration(report.ReplayInputs.Timeout))
 	defer cancel()
 	mode := strings.TrimSpace(report.ReplayInputs.Mode)
 	if mode == "" {
@@ -541,7 +669,7 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 	worktreePath := ""
 	var cleanup func() error
 	if mode == impact.ModeAutoTestGo {
-		analysis, cleanupFn, err := analyzeImpact(ctx, *repo, report.BaseRevision, report.HeadRevision, resolvedBase, resolvedHead)
+		analysis, cleanupFn, err := analyzeImpact(ctx, *repo, report.BaseRevision, report.HeadRevision, resolvedBase, resolvedHead, tel.Tracer())
 		if err != nil {
 			return err
 		}
@@ -549,18 +677,26 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 		worktreePath = analysis.WorktreePath
 		selectedCommand = analysis.GeneratedTestCommand
 	} else {
+		_, worktreeSpan := tel.Tracer().Start(ctx, "worktree.create")
 		var err error
 		worktreePath, cleanup, err = createDetachedWorktree(ctx, *repo, resolvedHead)
 		if err != nil {
+			telemetry.RecordError(worktreeSpan, "worktree creation failed")
+			worktreeSpan.End()
 			return err
 		}
+		worktreeSpan.End()
 	}
 	defer func() {
+		_, cleanupSpan := tel.Tracer().Start(rootCtx, "worktree.cleanup")
 		if cleanup != nil {
 			if cleanupErr := cleanup(); cleanupErr != nil {
+				cleanupSpan.AddEvent("cleanup failure")
+				telemetry.RecordError(cleanupSpan, "worktree cleanup failed")
 				_ = cleanupErr
 			}
 		}
+		cleanupSpan.End()
 	}()
 
 	var policyConfig policy.Config
@@ -577,26 +713,59 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 
+	_, diffSpan := tel.Tracer().Start(ctx, "git.diff")
 	files, err := gitChangedFiles(*repo, resolvedBase, resolvedHead)
 	if err != nil {
+		telemetry.RecordError(diffSpan, "git diff failed")
+		diffSpan.End()
 		return err
 	}
+	diffSpan.SetAttributes(attribute.Int("git.changed_file_count", len(files)))
+	diffSpan.End()
+
+	_, dockerRunSpan := tel.Tracer().Start(ctx, "docker.run")
 	result, runnerErr := runDockerVerification(ctx, runner.Config{
 		Repo:    worktreePath,
 		Image:   imageReference,
 		Command: selectedCommand,
 		Timeout: parseDuration(report.ReplayInputs.Timeout),
 	})
+	if result.TimedOut {
+		dockerRunSpan.AddEvent("verification timeout")
+	}
+	if runnerErr != nil {
+		telemetry.RecordError(dockerRunSpan, "docker run failed")
+	}
+	dockerRunSpan.SetAttributes(
+		attribute.String("verification.status", result.Status),
+		attribute.Int("verification.exit_code", result.ExitCode),
+	)
+	dockerRunSpan.End()
 
 	verificationStatus := result.Status
 	if verificationStatus == "" {
 		verificationStatus = "runner_error"
 	}
 
+	_, policySpan := tel.Tracer().Start(ctx, "policy.evaluate")
 	policyResult, policyErr := policyConfig.Evaluate(changedFilePaths(files), verificationStatus)
 	if policyErr != nil {
+		telemetry.RecordError(policySpan, "policy evaluation failed")
+		policySpan.End()
 		return policyErr
 	}
+	for _, finding := range policyResult.Findings {
+		policySpan.AddEvent(policyFindingEventName(finding.Severity), oteltrace.WithAttributes(
+			attribute.String("policy.rule_id", finding.RuleID),
+			attribute.String("policy.severity", finding.Severity),
+		))
+	}
+	policySpan.SetAttributes(
+		attribute.String("policy.status", policyResult.Status),
+		attribute.Int("policy.warning_count", policyResult.WarningCount),
+		attribute.Int("policy.error_count", policyResult.ErrorCount),
+	)
+	policySpan.End()
 
 	replayStarted := time.Now().UTC()
 	replayCompleted := time.Now().UTC()
@@ -621,7 +790,7 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 	}
 
 	replayReport := evidence.ReplayReport{
-		SchemaVersion:              "1.3",
+		SchemaVersion:              "1.5",
 		RunID:                      evidence.NewRunID(),
 		ReplayOfRunID:              report.RunID,
 		CreatedAt:                  replayStarted.Format(time.RFC3339Nano),
@@ -656,9 +825,26 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 		BaseRevision: resolvedBase,
 		HeadRevision: resolvedHead,
 	}
+
+	rootSpan.SetAttributes(replayReportAttributes(replayReport)...)
+	if status == "matched" {
+		telemetry.SetOK(rootSpan)
+	} else {
+		telemetry.RecordError(rootSpan, status)
+	}
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), telemetryShutdownTimeout)
+	tel.Flush(flushCtx)
+	flushCancel()
+	replayReport.Telemetry = toEvidenceTelemetry(tel.Evidence(rootSpan))
+	telemetryFinalized = true
+
+	_, writeSpan := tel.Tracer().Start(rootCtx, "evidence.write")
 	if err := writeReplayReport(*output, replayReport); err != nil {
+		telemetry.RecordError(writeSpan, "evidence write failed")
+		writeSpan.End()
 		return fmt.Errorf("write evidence report: %w", err)
 	}
+	writeSpan.End()
 
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")

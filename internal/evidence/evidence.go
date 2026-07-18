@@ -90,6 +90,19 @@ type ReplayInputs struct {
 	NormalizedPolicyHash          string         `json:"normalized_policy_hash,omitempty"`
 }
 
+// Telemetry records the safe, non-sensitive subset of OpenTelemetry tracing
+// state for a verify or replay run. Telemetry is disabled by default; when
+// disabled, TraceID, RootSpanID, and Endpoint are empty and ExportStatus is
+// "disabled".
+type Telemetry struct {
+	Enabled      bool   `json:"enabled"`
+	ServiceName  string `json:"service_name"`
+	TraceID      string `json:"trace_id,omitempty"`
+	RootSpanID   string `json:"root_span_id,omitempty"`
+	ExportStatus string `json:"export_status"`
+	Endpoint     string `json:"endpoint,omitempty"`
+}
+
 type VerificationReport struct {
 	SchemaVersion  string         `json:"schema_version"`
 	RunID          string         `json:"run_id"`
@@ -106,6 +119,7 @@ type VerificationReport struct {
 	Provenance     Provenance     `json:"provenance,omitempty"`
 	ReplayInputs   ReplayInputs   `json:"replay_inputs,omitempty"`
 	ImpactAnalysis ImpactAnalysis `json:"impact_analysis,omitempty"`
+	Telemetry      Telemetry      `json:"telemetry"`
 }
 
 type ReplayComparison struct {
@@ -133,6 +147,7 @@ type ReplayReport struct {
 	Repository                 string           `json:"repository,omitempty"`
 	BaseRevision               string           `json:"base_revision,omitempty"`
 	HeadRevision               string           `json:"head_revision,omitempty"`
+	Telemetry                  Telemetry        `json:"telemetry"`
 }
 
 func NewVerificationReport(repository, baseRevision, headRevision string, changedFiles []ChangedFile, verification Verification, policy Policy, provenance Provenance, replayInputs ReplayInputs, impactAnalysis ...ImpactAnalysis) VerificationReport {
@@ -162,7 +177,7 @@ func NewVerificationReport(repository, baseRevision, headRevision string, change
 		}
 	}
 	return VerificationReport{
-		SchemaVersion:  "1.4",
+		SchemaVersion:  "1.5",
 		RunID:          NewRunID(),
 		CreatedAt:      createdAt,
 		CompletedAt:    completedAt,
