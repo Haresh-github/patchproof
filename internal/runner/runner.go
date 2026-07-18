@@ -117,6 +117,7 @@ func dockerArgs(cfg Config) []string {
 		"--env", "TMPDIR=/tmp",
 		"--env", "GOTMPDIR=/tmp/go-tmp",
 		"--env", "GOCACHE=/tmp/go-cache",
+		"--env", "GOPATH=/tmp/gopath",
 		"--env", "HOME=/tmp/home",
 		"--env", "PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"-v", cfg.Repo + ":/workspace:ro",
@@ -124,6 +125,6 @@ func dockerArgs(cfg Config) []string {
 		cfg.Image,
 		"/bin/sh",
 		"-lc",
-		fmt.Sprintf("mkdir -p /tmp/go-cache /tmp/go-tmp /tmp/home && cd /workspace && export TMPDIR=/tmp GOTMPDIR=/tmp/go-tmp GOCACHE=/tmp/go-cache HOME=/tmp/home PATH=/usr/local/go/bin:$PATH; %s", cfg.Command),
+		fmt.Sprintf("mkdir -p /tmp/go-cache /tmp/go-tmp /tmp/gopath /tmp/home && cd /workspace && export TMPDIR=/tmp GOTMPDIR=/tmp/go-tmp GOCACHE=/tmp/go-cache GOPATH=/tmp/gopath HOME=/tmp/home PATH=/usr/local/go/bin:$PATH; %s", cfg.Command),
 	}
 }

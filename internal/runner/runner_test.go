@@ -20,7 +20,7 @@ func TestDockerArgsUseExecEnabledTmpDirAndEnvironment(t *testing.T) {
 		}
 		if args[index] == "--env" {
 			switch args[index+1] {
-			case "TMPDIR=/tmp", "GOTMPDIR=/tmp/go-tmp", "GOCACHE=/tmp/go-cache", "HOME=/tmp/home":
+			case "TMPDIR=/tmp", "GOTMPDIR=/tmp/go-tmp", "GOCACHE=/tmp/go-cache", "GOPATH=/tmp/gopath", "HOME=/tmp/home":
 				foundEnv = true
 			}
 		}
