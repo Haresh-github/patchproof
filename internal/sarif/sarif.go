@@ -51,6 +51,7 @@ var supportedSchemaVersions = map[string]bool{
 	"1.3": true,
 	"1.4": true,
 	"1.5": true,
+	"1.6": true,
 }
 
 var driveLetterPattern = regexp.MustCompile(`^[A-Za-z]:`)

@@ -436,6 +436,96 @@ When telemetry is enabled, the evidence report includes a `telemetry` object rec
 
 If the configured collector is unreachable, PatchProof prints a one-line warning to stderr, records `export_status: "export_failed"` in the evidence report, and otherwise completes the `verify` or `replay` run normally.
 
+## Runtime behavior observation (optional, strace-based)
+
+The `run` and `verify` commands support optional runtime behavior observation: a sanitized summary of the processes started, files accessed, and network connection attempts made **inside the Docker verification container** while the verification command runs. Observation is **disabled by default** and never changes verification, policy, or replay outcomes when it is not requested.
+
+Runtime observation only ever inspects the container's own behavior. It does not observe, instrument, or have any visibility into the host machine.
+
+### What is captured
+
+- **Processes**: the number of traced processes and the set of distinct executable paths that were run (with counts), via `execve`/`execveat`.
+- **Files**: workspace-relative file paths accessed (with counts), plus counts bucketed by non-workspace system path category (`/etc`, `/usr`, `/lib`, `/bin`, `/proc`, `/dev`, `/tmp`, or `other`). Paths outside the workspace are never recorded individually.
+- **Network**: connection attempts (via `connect`/`sendto`), recording only the address family, port, and syscall result. Attempts are recorded even when `--network none` causes them to fail.
+
+What is **never** captured: raw strace text, full command argument arrays, environment variables, host filesystem paths, or raw destination addresses. Destination addresses are reduced to a SHA-256 hash before being recorded anywhere, so the original address cannot be recovered from evidence.
+
+### Building the observer image
+
+Runtime observation requires a Docker image with `strace` installed. A ready-to-build image based on the same Go base image used elsewhere in this repository is provided:
+
+```sh
+docker build -t patchproof/go-observer:local -f images/go-observer/Dockerfile .
+```
+
+The Dockerfile only adds `strace` on top of `golang:1.26`; it copies no source code and embeds no secrets.
+
+### Enabling observation
+
+Add `--observe-runtime` to a `run` or `verify` invocation, using the observer image (or any other image with `strace` installed):
+
+```sh
+go run ./cmd/patchproof verify \
+  --repo . \
+  --base HEAD~1 \
+  --head HEAD \
+  --image patchproof/go-observer:local \
+  --command "go test ./..." \
+  --timeout 2m \
+  --output evidence.json \
+  --observe-runtime
+```
+
+If `strace` is not available in the requested image, PatchProof falls back to a plain, unobserved verification run so verification results are still produced, but the run exits non-zero and no observation data is captured.
+
+### Container hardening
+
+Runtime observation reuses the same hardened `docker run` flags as an unobserved verification run (`--network none`, `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges`, and the existing PID/memory/CPU/tmpfs limits), with exactly two additions:
+
+- `--cap-add SYS_PTRACE`, required for `strace` to attach to the traced process. This is the *only* capability added; PatchProof never uses `--privileged` or `--security-opt seccomp=unconfined`. Docker's default seccomp profile already conditionally permits `ptrace` once `CAP_SYS_PTRACE` is granted, so no seccomp relaxation is needed.
+- A dedicated, read-write bind mount for raw trace output only (the repository mount itself remains read-only). This trace directory is a fresh, empty temporary directory created solely for the run, is never the Docker socket or a home directory, and is always removed once the run finishes, whether verification passed, failed, timed out, or observation itself failed to parse.
+
+### Evidence
+
+Every `verify` evidence report (schema version `1.6`+) includes a `runtime_observation` object, whether or not observation was enabled:
+
+```json
+{
+  "runtime_observation": {
+    "enabled": true,
+    "backend": "strace",
+    "status": "captured",
+    "process_summary": {
+      "total_traced_processes": 3,
+      "unique_executable_paths": [{ "path": "/bin/sh", "count": 2 }],
+      "total_process_events": 3
+    },
+    "file_summary": {
+      "workspace_files": [{ "path": "go.mod", "count": 1 }],
+      "system_path_categories": [{ "category": "/etc", "count": 4 }],
+      "total_file_events": 5
+    },
+    "network_summary": {
+      "connection_attempts": [{ "family": "AF_INET", "port": 80, "result": "ENETUNREACH", "destination_hash": "...", "count": 1 }],
+      "total_network_events": 1
+    },
+    "parse_warning_count": 0
+  }
+}
+```
+
+`status` is one of `disabled`, `captured`, `partial` (some trace lines could not be parsed, but usable data was still produced), or `observation_failed` (no usable trace data; the run exits non-zero).
+
+### Replay
+
+`replay` never introduces a new `--observe-runtime` flag: it preserves whatever was recorded in the original evidence's `runtime_observation.enabled` field and re-observes only if the original run was observed. The replay comparison checks observation status, whether any network attempt occurred, the set of distinct executable paths, and the set of accessed workspace files — not exact event counts, since minor runtime variation between runs is expected and does not indicate a mismatch.
+
+### Limitations
+
+- `strace` adds measurable performance overhead to the traced command; expect verification runs to take noticeably longer with `--observe-runtime` set.
+- Observation only covers what the observer image's `strace` can trace inside the container; it cannot see host-level activity, and a command that times out may produce only a partial trace.
+- Requires an image with `strace` installed (see `images/go-observer/Dockerfile`); without it, PatchProof falls back to an unobserved run.
+
 ## SARIF reporting and GitHub code scanning
 
 The `sarif` command converts an existing PatchProof evidence file's deterministic policy findings into a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) report that GitHub can display as code-scanning alerts on a pull request.

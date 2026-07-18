@@ -104,6 +104,19 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 }
 
 func dockerArgs(cfg Config) []string {
+	args := BaseDockerArgs(cfg)
+	args = append(args, cfg.Image, "/bin/sh", "-lc", CommandScript(cfg.Command))
+	return args
+}
+
+// BaseDockerArgs returns the shared, security-hardened `docker run` argument
+// prefix used for verification containers: the container is unprivileged,
+// isolated from the network, read-only at the root filesystem, stripped of
+// all Linux capabilities, and given only a bounded, exec-enabled `/tmp`
+// tmpfs. The repository is mounted read-only at /workspace. Callers append
+// any additional flags (such as extra mounts or capability grants), followed
+// by the image reference and the command to execute.
+func BaseDockerArgs(cfg Config) []string {
 	args := []string{
 		"run",
 		"--rm",
@@ -126,15 +139,16 @@ func dockerArgs(cfg Config) []string {
 	if goModCache := hostGoModCache(); goModCache != "" {
 		args = append(args, "-v", goModCache+":/tmp/gomodcache:ro")
 	}
-	args = append(args,
-		"-v", cfg.Repo+":/workspace:ro",
-		"-w", "/workspace",
-		cfg.Image,
-		"/bin/sh",
-		"-lc",
-		fmt.Sprintf("mkdir -p /tmp/go-cache /tmp/go-tmp /tmp/gopath /tmp/gomodcache /tmp/home && cd /workspace && export TMPDIR=/tmp GOTMPDIR=/tmp/go-tmp GOCACHE=/tmp/go-cache GOPATH=/tmp/gopath GOMODCACHE=/tmp/gomodcache HOME=/tmp/home PATH=/usr/local/go/bin:$PATH; %s", cfg.Command),
-	)
+	args = append(args, "-v", cfg.Repo+":/workspace:ro", "-w", "/workspace")
 	return args
+}
+
+// CommandScript returns the shell script executed inside the verification
+// container: it prepares writable scratch directories under the /tmp
+// tmpfs, changes into /workspace, exports the same environment variables
+// applied via --env, and finally runs command.
+func CommandScript(command string) string {
+	return fmt.Sprintf("mkdir -p /tmp/go-cache /tmp/go-tmp /tmp/gopath /tmp/gomodcache /tmp/home && cd /workspace && export TMPDIR=/tmp GOTMPDIR=/tmp/go-tmp GOCACHE=/tmp/go-cache GOPATH=/tmp/gopath GOMODCACHE=/tmp/gomodcache HOME=/tmp/home PATH=/usr/local/go/bin:$PATH; %s", command)
 }
 
 func hostGoModCache() string {

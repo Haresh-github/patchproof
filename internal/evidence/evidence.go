@@ -103,23 +103,88 @@ type Telemetry struct {
 	Endpoint     string `json:"endpoint,omitempty"`
 }
 
+// RuntimeExecutablePath records a distinct executable path observed via
+// process-start events, and how many times it was executed.
+type RuntimeExecutablePath struct {
+	Path  string `json:"path"`
+	Count int    `json:"count"`
+}
+
+// RuntimeWorkspaceFile records a distinct repository-relative file path
+// observed via file-access events, and how many times it was accessed.
+type RuntimeWorkspaceFile struct {
+	Path  string `json:"path"`
+	Count int    `json:"count"`
+}
+
+// RuntimeSystemPathCategory records a non-workspace system path category
+// observed via file-access events, and how many times it was accessed.
+type RuntimeSystemPathCategory struct {
+	Category string `json:"category"`
+	Count    int    `json:"count"`
+}
+
+// RuntimeNetworkAttempt records a sanitized network connection attempt. The
+// destination address is never stored; only its SHA-256 hash is retained.
+type RuntimeNetworkAttempt struct {
+	Family          string `json:"family"`
+	Port            int    `json:"port,omitempty"`
+	Result          string `json:"result"`
+	DestinationHash string `json:"destination_hash,omitempty"`
+	Count           int    `json:"count"`
+}
+
+// RuntimeProcessSummary summarizes observed process-start activity.
+type RuntimeProcessSummary struct {
+	TotalTracedProcesses  int                     `json:"total_traced_processes"`
+	UniqueExecutablePaths []RuntimeExecutablePath `json:"unique_executable_paths"`
+	TotalProcessEvents    int                     `json:"total_process_events"`
+}
+
+// RuntimeFileSummary summarizes observed file-access activity.
+type RuntimeFileSummary struct {
+	WorkspaceFiles       []RuntimeWorkspaceFile      `json:"workspace_files"`
+	SystemPathCategories []RuntimeSystemPathCategory `json:"system_path_categories"`
+	TotalFileEvents      int                         `json:"total_file_events"`
+}
+
+// RuntimeNetworkSummary summarizes observed network connection attempts.
+type RuntimeNetworkSummary struct {
+	ConnectionAttempts []RuntimeNetworkAttempt `json:"connection_attempts"`
+	TotalNetworkEvents int                     `json:"total_network_events"`
+}
+
+// RuntimeObservation records the sanitized, deterministic result of an
+// optional runtime behavior observation. Runtime observation is disabled by
+// default; when disabled, Status is "disabled" and the summaries are empty.
+type RuntimeObservation struct {
+	Enabled           bool                  `json:"enabled"`
+	Backend           string                `json:"backend"`
+	Status            string                `json:"status"`
+	ProcessSummary    RuntimeProcessSummary `json:"process_summary"`
+	FileSummary       RuntimeFileSummary    `json:"file_summary"`
+	NetworkSummary    RuntimeNetworkSummary `json:"network_summary"`
+	ParseWarningCount int                   `json:"parse_warning_count"`
+}
+
 type VerificationReport struct {
-	SchemaVersion  string         `json:"schema_version"`
-	RunID          string         `json:"run_id"`
-	CreatedAt      string         `json:"created_at"`
-	CompletedAt    string         `json:"completed_at"`
-	Duration       string         `json:"duration"`
-	Status         string         `json:"status"`
-	Repository     string         `json:"repository"`
-	BaseRevision   string         `json:"base_revision"`
-	HeadRevision   string         `json:"head_revision"`
-	ChangedFiles   []ChangedFile  `json:"changed_files"`
-	Verification   Verification   `json:"verification"`
-	Policy         Policy         `json:"policy"`
-	Provenance     Provenance     `json:"provenance,omitempty"`
-	ReplayInputs   ReplayInputs   `json:"replay_inputs,omitempty"`
-	ImpactAnalysis ImpactAnalysis `json:"impact_analysis,omitempty"`
-	Telemetry      Telemetry      `json:"telemetry"`
+	SchemaVersion      string             `json:"schema_version"`
+	RunID              string             `json:"run_id"`
+	CreatedAt          string             `json:"created_at"`
+	CompletedAt        string             `json:"completed_at"`
+	Duration           string             `json:"duration"`
+	Status             string             `json:"status"`
+	Repository         string             `json:"repository"`
+	BaseRevision       string             `json:"base_revision"`
+	HeadRevision       string             `json:"head_revision"`
+	ChangedFiles       []ChangedFile      `json:"changed_files"`
+	Verification       Verification       `json:"verification"`
+	Policy             Policy             `json:"policy"`
+	Provenance         Provenance         `json:"provenance,omitempty"`
+	ReplayInputs       ReplayInputs       `json:"replay_inputs,omitempty"`
+	ImpactAnalysis     ImpactAnalysis     `json:"impact_analysis,omitempty"`
+	Telemetry          Telemetry          `json:"telemetry"`
+	RuntimeObservation RuntimeObservation `json:"runtime_observation"`
 }
 
 type ReplayComparison struct {
@@ -127,27 +192,29 @@ type ReplayComparison struct {
 	VerificationExitCode bool `json:"verification_exit_code"`
 	PolicyStatus         bool `json:"policy_status"`
 	OverallStatus        bool `json:"overall_status"`
+	RuntimeObservation   bool `json:"runtime_observation"`
 }
 
 type ReplayReport struct {
-	SchemaVersion              string           `json:"schema_version"`
-	RunID                      string           `json:"run_id"`
-	ReplayOfRunID              string           `json:"replay_of_run_id"`
-	CreatedAt                  string           `json:"created_at"`
-	CompletedAt                string           `json:"completed_at"`
-	Duration                   string           `json:"duration"`
-	OriginalResolvedBaseCommit string           `json:"original_resolved_base_commit"`
-	OriginalResolvedHeadCommit string           `json:"original_resolved_head_commit"`
-	OriginalImageIdentity      string           `json:"original_image_identity"`
-	ReplayImageIdentity        string           `json:"replay_image_identity"`
-	Verification               Verification     `json:"verification"`
-	Policy                     Policy           `json:"policy"`
-	Status                     string           `json:"status"`
-	Comparison                 ReplayComparison `json:"comparison"`
-	Repository                 string           `json:"repository,omitempty"`
-	BaseRevision               string           `json:"base_revision,omitempty"`
-	HeadRevision               string           `json:"head_revision,omitempty"`
-	Telemetry                  Telemetry        `json:"telemetry"`
+	SchemaVersion              string             `json:"schema_version"`
+	RunID                      string             `json:"run_id"`
+	ReplayOfRunID              string             `json:"replay_of_run_id"`
+	CreatedAt                  string             `json:"created_at"`
+	CompletedAt                string             `json:"completed_at"`
+	Duration                   string             `json:"duration"`
+	OriginalResolvedBaseCommit string             `json:"original_resolved_base_commit"`
+	OriginalResolvedHeadCommit string             `json:"original_resolved_head_commit"`
+	OriginalImageIdentity      string             `json:"original_image_identity"`
+	ReplayImageIdentity        string             `json:"replay_image_identity"`
+	Verification               Verification       `json:"verification"`
+	Policy                     Policy             `json:"policy"`
+	Status                     string             `json:"status"`
+	Comparison                 ReplayComparison   `json:"comparison"`
+	Repository                 string             `json:"repository,omitempty"`
+	BaseRevision               string             `json:"base_revision,omitempty"`
+	HeadRevision               string             `json:"head_revision,omitempty"`
+	Telemetry                  Telemetry          `json:"telemetry"`
+	RuntimeObservation         RuntimeObservation `json:"runtime_observation"`
 }
 
 func NewVerificationReport(repository, baseRevision, headRevision string, changedFiles []ChangedFile, verification Verification, policy Policy, provenance Provenance, replayInputs ReplayInputs, impactAnalysis ...ImpactAnalysis) VerificationReport {
@@ -177,7 +244,7 @@ func NewVerificationReport(repository, baseRevision, headRevision string, change
 		}
 	}
 	return VerificationReport{
-		SchemaVersion:  "1.5",
+		SchemaVersion:  "1.6",
 		RunID:          NewRunID(),
 		CreatedAt:      createdAt,
 		CompletedAt:    completedAt,

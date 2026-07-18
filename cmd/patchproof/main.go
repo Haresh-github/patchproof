@@ -21,6 +21,7 @@ import (
 	"patchproof/internal/impact"
 	"patchproof/internal/policy"
 	"patchproof/internal/runner"
+	"patchproof/internal/runtimeobs"
 	"patchproof/internal/sarif"
 	"patchproof/internal/signing"
 	"patchproof/internal/telemetry"
@@ -33,6 +34,7 @@ type diffResult struct {
 }
 
 var runDockerVerification = runner.Run
+var runObservedVerification = runtimeobs.Observe
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
@@ -223,6 +225,7 @@ func runVerification(args []string, stdout, stderr io.Writer) error {
 	image := flags.String("image", "", "Docker image to run")
 	command := flags.String("command", "", "command to run inside the container")
 	timeout := flags.Duration("timeout", 2*time.Minute, "timeout for the container command")
+	observeRuntime := registerRuntimeObservationFlag(flags)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -244,6 +247,27 @@ func runVerification(args []string, stdout, stderr io.Writer) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
+
+	if *observeRuntime {
+		observation, result, err := runObservedVerification(ctx, runtimeobs.Config{
+			Repo:    *repo,
+			Image:   *image,
+			Command: *command,
+			Timeout: *timeout,
+		})
+		encoder := json.NewEncoder(stdout)
+		encoder.SetIndent("", "  ")
+		if encodeErr := encoder.Encode(observedRunOutput{Result: result, RuntimeObservation: &observation}); encodeErr != nil {
+			return encodeErr
+		}
+		if err != nil {
+			return err
+		}
+		if result.Status == "passed" {
+			return nil
+		}
+		return fmt.Errorf("verification failed with status %q", result.Status)
+	}
 
 	result, err := runner.Run(ctx, runner.Config{
 		Repo:    *repo,
@@ -278,6 +302,7 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 	timeout := flags.Duration("timeout", 2*time.Minute, "timeout for the container command")
 	output := flags.String("output", "", "path to write verification evidence JSON")
 	policyPath := flags.String("policy", "", "optional path to a JSON policy file")
+	observeRuntime := registerRuntimeObservationFlag(flags)
 	otel := registerOtelFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -409,12 +434,30 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 
 	verificationStarted := time.Now().UTC()
 	_, dockerRunSpan := tel.Tracer().Start(ctx, "docker.run")
-	result, runnerErr := runDockerVerification(ctx, runner.Config{
-		Repo:    impactResult.WorktreePath,
-		Image:   *image,
-		Command: selectedCommand,
-		Timeout: *timeout,
-	})
+	observation := runtimeobs.Disabled()
+	var result runner.Result
+	var runnerErr error
+	if *observeRuntime {
+		observeCtx, observeSpan := tel.Tracer().Start(ctx, "runtime.observe")
+		observation, result, runnerErr = runObservedVerification(observeCtx, runtimeobs.Config{
+			Repo:    impactResult.WorktreePath,
+			Image:   *image,
+			Command: selectedCommand,
+			Timeout: *timeout,
+		})
+		if observation.Status == runtimeobs.StatusObservationFailed {
+			telemetry.RecordError(observeSpan, "runtime observation failed")
+		}
+		observeSpan.SetAttributes(runtimeObservationAttributes(observation)...)
+		observeSpan.End()
+	} else {
+		result, runnerErr = runDockerVerification(ctx, runner.Config{
+			Repo:    impactResult.WorktreePath,
+			Image:   *image,
+			Command: selectedCommand,
+			Timeout: *timeout,
+		})
+	}
 	verificationCompleted := time.Now().UTC()
 	if result.TimedOut {
 		dockerRunSpan.AddEvent("verification timeout")
@@ -540,6 +583,7 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 	if policyResult.ErrorCount > 0 {
 		report.Status = "policy_failed"
 	}
+	report.RuntimeObservation = toEvidenceRuntimeObservation(observation)
 
 	rootSpan.SetAttributes(verifyReportAttributes(report)...)
 	if report.Status == "passed" {
@@ -640,7 +684,7 @@ func runReplay(args []string, stdout, stderr io.Writer) (retErr error) {
 	if err := json.Unmarshal(data, &report); err != nil {
 		return fmt.Errorf("malformed JSON: %w", err)
 	}
-	if report.SchemaVersion != "1.3" && report.SchemaVersion != "1.4" && report.SchemaVersion != "1.5" {
+	if report.SchemaVersion != "1.3" && report.SchemaVersion != "1.4" && report.SchemaVersion != "1.5" && report.SchemaVersion != "1.6" {
 		return fmt.Errorf("unsupported schema version %q", report.SchemaVersion)
 	}
 	if report.Provenance.ResolvedBaseCommit == "" || report.Provenance.ResolvedHeadCommit == "" {
@@ -755,12 +799,31 @@ func runReplay(args []string, stdout, stderr io.Writer) (retErr error) {
 	diffSpan.End()
 
 	_, dockerRunSpan := tel.Tracer().Start(ctx, "docker.run")
-	result, runnerErr := runDockerVerification(ctx, runner.Config{
-		Repo:    worktreePath,
-		Image:   imageReference,
-		Command: selectedCommand,
-		Timeout: parseDuration(report.ReplayInputs.Timeout),
-	})
+	observeRuntime := report.RuntimeObservation.Enabled
+	replayObservation := runtimeobs.Disabled()
+	var result runner.Result
+	var runnerErr error
+	if observeRuntime {
+		observeCtx, observeSpan := tel.Tracer().Start(ctx, "runtime.observe")
+		replayObservation, result, runnerErr = runObservedVerification(observeCtx, runtimeobs.Config{
+			Repo:    worktreePath,
+			Image:   imageReference,
+			Command: selectedCommand,
+			Timeout: parseDuration(report.ReplayInputs.Timeout),
+		})
+		if replayObservation.Status == runtimeobs.StatusObservationFailed {
+			telemetry.RecordError(observeSpan, "runtime observation failed")
+		}
+		observeSpan.SetAttributes(runtimeObservationAttributes(replayObservation)...)
+		observeSpan.End()
+	} else {
+		result, runnerErr = runDockerVerification(ctx, runner.Config{
+			Repo:    worktreePath,
+			Image:   imageReference,
+			Command: selectedCommand,
+			Timeout: parseDuration(report.ReplayInputs.Timeout),
+		})
+	}
 	if result.TimedOut {
 		dockerRunSpan.AddEvent("verification timeout")
 	}
@@ -798,6 +861,11 @@ func runReplay(args []string, stdout, stderr io.Writer) (retErr error) {
 	)
 	policySpan.End()
 
+	requiredRuntimeObservationMatch := true
+	if observeRuntime {
+		requiredRuntimeObservationMatch = runtimeobs.Compare(fromEvidenceRuntimeObservation(report.RuntimeObservation), replayObservation).Matched()
+	}
+
 	replayStarted := time.Now().UTC()
 	replayCompleted := time.Now().UTC()
 	comparison := evidence.ReplayComparison{
@@ -805,9 +873,10 @@ func runReplay(args []string, stdout, stderr io.Writer) (retErr error) {
 		VerificationExitCode: result.ExitCode == report.Verification.ExitCode,
 		PolicyStatus:         policyResult.Status == report.Policy.Status,
 		OverallStatus:        (policyResult.ErrorCount == 0 && verificationStatus == "passed" && report.Policy.ErrorCount == 0 && report.Status == "passed") || (policyResult.ErrorCount > 0 && verificationStatus != "passed" && report.Policy.ErrorCount > 0 && report.Status == "policy_failed"),
+		RuntimeObservation:   requiredRuntimeObservationMatch,
 	}
 	status := "matched"
-	if !comparison.VerificationStatus || !comparison.VerificationExitCode || !comparison.PolicyStatus || !comparison.OverallStatus {
+	if !comparison.VerificationStatus || !comparison.VerificationExitCode || !comparison.PolicyStatus || !comparison.OverallStatus || !comparison.RuntimeObservation {
 		status = "mismatched"
 	}
 	if mode == impact.ModeAutoTestGo && originalGeneratedCommand != "" && originalGeneratedCommand != selectedCommand {
@@ -821,7 +890,7 @@ func runReplay(args []string, stdout, stderr io.Writer) (retErr error) {
 	}
 
 	replayReport := evidence.ReplayReport{
-		SchemaVersion:              "1.5",
+		SchemaVersion:              "1.6",
 		RunID:                      evidence.NewRunID(),
 		ReplayOfRunID:              report.RunID,
 		CreatedAt:                  replayStarted.Format(time.RFC3339Nano),
@@ -856,6 +925,7 @@ func runReplay(args []string, stdout, stderr io.Writer) (retErr error) {
 		BaseRevision: resolvedBase,
 		HeadRevision: resolvedHead,
 	}
+	replayReport.RuntimeObservation = toEvidenceRuntimeObservation(replayObservation)
 
 	rootSpan.SetAttributes(replayReportAttributes(replayReport)...)
 	if status == "matched" {
