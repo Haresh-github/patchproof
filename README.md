@@ -40,4 +40,30 @@ Example evidence report:
 
 This milestone records Git analysis only and does not execute untrusted code yet.
 
+## Run command
+
+PatchProof can also run a command inside a constrained Docker container:
+
+```sh
+go run ./cmd/patchproof run \
+  --repo . \
+  --image golang:1.26 \
+  --command "go test ./..." \
+  --timeout 2m
+```
+
+The runner mounts the repository read-only at /workspace, sets /workspace as the container working directory, and applies the following restrictions:
+
+- --rm
+- --network none
+- --read-only
+- --cap-drop ALL
+- --security-opt no-new-privileges
+- --pids-limit 256
+- --memory 512m
+- --cpus 1
+- --tmpfs /tmp:rw,noexec,nosuid,size=256m
+
+The runner does not mount the Docker socket, home directory, SSH keys, credentials, or secrets. The writable /tmp mount permits execution because compilers and test frameworks create executable temporary files there.
+
 PatchProof development has started.

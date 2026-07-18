@@ -1,0 +1,129 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+type Config struct {
+	Repo    string
+	Image   string
+	Command string
+	Timeout time.Duration
+}
+
+type Result struct {
+	Image       string    `json:"image"`
+	Command     string    `json:"command"`
+	StartedAt   time.Time `json:"started_at"`
+	CompletedAt time.Time `json:"completed_at"`
+	Duration    string    `json:"duration"`
+	ExitCode    int       `json:"exit_code"`
+	Stdout      string    `json:"stdout"`
+	Stderr      string    `json:"stderr"`
+	TimedOut    bool      `json:"timed_out"`
+	Status      string    `json:"status"`
+}
+
+func Run(ctx context.Context, cfg Config) (Result, error) {
+	if _, err := exec.LookPath("docker"); err != nil {
+		return Result{Status: "runner_error"}, fmt.Errorf("docker is not available: %w", err)
+	}
+	if strings.TrimSpace(cfg.Repo) == "" {
+		return Result{Status: "runner_error"}, fmt.Errorf("--repo is required")
+	}
+	if info, err := os.Stat(cfg.Repo); err != nil {
+		return Result{Status: "runner_error"}, fmt.Errorf("--repo must be an existing directory: %w", err)
+	} else if !info.IsDir() {
+		return Result{Status: "runner_error"}, fmt.Errorf("--repo must be a directory")
+	}
+	if strings.TrimSpace(cfg.Image) == "" {
+		return Result{}, fmt.Errorf("--image is required")
+	}
+	if strings.TrimSpace(cfg.Command) == "" {
+		return Result{}, fmt.Errorf("--command is required")
+	}
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 2 * time.Minute
+	}
+
+	started := time.Now().UTC()
+	var stdout, stderr bytes.Buffer
+
+	dockerArgs := dockerArgs(cfg)
+	if len(dockerArgs) == 0 {
+		return Result{Status: "runner_error"}, errors.New("build docker arguments")
+	}
+
+	cmd := exec.CommandContext(ctx, "docker", dockerArgs...)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	completed := time.Now().UTC()
+
+	result := Result{
+		Image:       cfg.Image,
+		Command:     cfg.Command,
+		StartedAt:   started,
+		CompletedAt: completed,
+		Duration:    completed.Sub(started).String(),
+		ExitCode:    0,
+		Stdout:      stdout.String(),
+		Stderr:      stderr.String(),
+		TimedOut:    false,
+		Status:      "runner_error",
+	}
+
+	if err != nil {
+		if ctx.Err() != nil {
+			result.TimedOut = true
+			result.Status = "timed_out"
+			return result, nil
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			result.ExitCode = exitErr.ExitCode()
+			result.Status = "failed"
+			return result, nil
+		}
+		result.Status = "runner_error"
+		return result, fmt.Errorf("docker run: %w", err)
+	}
+
+	result.ExitCode = 0
+	result.Status = "passed"
+	return result, nil
+}
+
+func dockerArgs(cfg Config) []string {
+	return []string{
+		"run",
+		"--rm",
+		"--network", "none",
+		"--read-only",
+		"--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges",
+		"--pids-limit", "256",
+		"--memory", "512m",
+		"--cpus", "1",
+		"--tmpfs", "/tmp:rw,nosuid,nodev,exec,size=512m",
+		"--env", "TMPDIR=/tmp",
+		"--env", "GOTMPDIR=/tmp/go-tmp",
+		"--env", "GOCACHE=/tmp/go-cache",
+		"--env", "HOME=/tmp/home",
+		"--env", "PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"-v", cfg.Repo + ":/workspace:ro",
+		"-w", "/workspace",
+		cfg.Image,
+		"/bin/sh",
+		"-lc",
+		fmt.Sprintf("mkdir -p /tmp/go-cache /tmp/go-tmp /tmp/home && cd /workspace && export TMPDIR=/tmp GOTMPDIR=/tmp/go-tmp GOCACHE=/tmp/go-cache HOME=/tmp/home PATH=/usr/local/go/bin:$PATH; %s", cfg.Command),
+	}
+}

@@ -125,6 +125,27 @@ func TestDiffCommandWithInvalidOutputPath(t *testing.T) {
 	}
 }
 
+func TestRunCommandUsesRunnerAndPrintsJSON(t *testing.T) {
+	tmp := t.TempDir()
+	dockerPath := filepath.Join(tmp, "docker")
+	script := "#!/bin/sh\nprintf 'docker ok\\n'\nexit 0\n"
+	if err := os.WriteFile(dockerPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake docker: %v", err)
+	}
+
+	t.Setenv("PATH", tmp+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	err := run([]string{"run", "--repo", tmp, "--image", "golang:1.26", "--command", "echo hi", "--timeout", "1s"}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("run command: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "\"status\": \"passed\"") {
+		t.Fatalf("stdout = %q, want passed status", stdout.String())
+	}
+}
+
 func newTestRepo(t *testing.T) string {
 	t.Helper()
 	repo := t.TempDir()

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -9,8 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"patchproof/internal/evidence"
+	"patchproof/internal/runner"
 )
 
 type changedFile struct {
@@ -32,12 +35,14 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("expected a command (available: diff)")
+		return errors.New("expected a command (available: diff, run)")
 	}
 
 	switch args[0] {
 	case "diff":
 		return runDiff(args[1:], stdout, stderr)
+	case "run":
+		return runVerification(args[1:], stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -85,6 +90,56 @@ func runDiff(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("write evidence report: %w", err)
 	}
 	return nil
+}
+
+func runVerification(args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("run", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	repo := flags.String("repo", ".", "path to the repository to mount")
+	image := flags.String("image", "", "Docker image to run")
+	command := flags.String("command", "", "command to run inside the container")
+	timeout := flags.Duration("timeout", 2*time.Minute, "timeout for the container command")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	if strings.TrimSpace(*repo) == "" {
+		return errors.New("--repo is required")
+	}
+	if strings.TrimSpace(*image) == "" {
+		return errors.New("--image is required")
+	}
+	if strings.TrimSpace(*command) == "" {
+		return errors.New("--command is required")
+	}
+	if *timeout <= 0 {
+		return errors.New("--timeout must be greater than zero")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+
+	result, err := runner.Run(ctx, runner.Config{
+		Repo:    *repo,
+		Image:   *image,
+		Command: *command,
+		Timeout: *timeout,
+	})
+	if err != nil {
+		return err
+	}
+
+	encoder := json.NewEncoder(stdout)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(result); err != nil {
+		return err
+	}
+	if result.Status == "passed" {
+		return nil
+	}
+	return fmt.Errorf("verification failed with status %q", result.Status)
 }
 
 func gitChangedFiles(repo, base, head string) ([]changedFile, error) {
