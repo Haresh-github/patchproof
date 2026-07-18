@@ -15,6 +15,7 @@ import (
 
 	"patchproof/internal/evidence"
 	"patchproof/internal/gitdiff"
+	"patchproof/internal/impact"
 	"patchproof/internal/policy"
 	"patchproof/internal/runner"
 	"patchproof/internal/signing"
@@ -43,6 +44,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	switch args[0] {
 	case "diff":
 		return runDiff(args[1:], stdout, stderr)
+	case "impact":
+		return runImpact(args[1:], stdout, stderr)
 	case "run":
 		return runVerification(args[1:], stdout, stderr)
 	case "verify":
@@ -236,6 +239,7 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 	head := flags.String("head", "", "head Git revision")
 	image := flags.String("image", "", "Docker image to run")
 	command := flags.String("command", "", "command to run inside the container")
+	autoTestGo := flags.Bool("auto-test-go", false, "select Go test packages automatically")
 	timeout := flags.Duration("timeout", 2*time.Minute, "timeout for the container command")
 	output := flags.String("output", "", "path to write verification evidence JSON")
 	policyPath := flags.String("policy", "", "optional path to a JSON policy file")
@@ -253,12 +257,17 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		{name: "--base", value: *base},
 		{name: "--head", value: *head},
 		{name: "--image", value: *image},
-		{name: "--command", value: *command},
 		{name: "--output", value: *output},
 	} {
 		if strings.TrimSpace(pair.value) == "" {
 			return fmt.Errorf("%s is required", pair.name)
 		}
+	}
+	if *autoTestGo && strings.TrimSpace(*command) != "" {
+		return errors.New("--command and --auto-test-go are mutually exclusive")
+	}
+	if !*autoTestGo && strings.TrimSpace(*command) == "" {
+		return errors.New("--command is required")
 	}
 	if *timeout <= 0 {
 		return errors.New("--timeout must be greater than zero")
@@ -302,7 +311,7 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		return err
 	}
 
-	worktreePath, cleanup, err := createDetachedWorktree(ctx, *repo, resolvedHead)
+	impactResult, cleanup, err := analyzeImpact(ctx, *repo, *base, *head, resolvedBase, resolvedHead)
 	if err != nil {
 		return err
 	}
@@ -312,11 +321,18 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		}
 	}()
 
+	selectedCommand := strings.TrimSpace(*command)
+	mode := impact.ModeCommand
+	if *autoTestGo {
+		mode = impact.ModeAutoTestGo
+		selectedCommand = impactResult.GeneratedTestCommand
+	}
+
 	verificationStarted := time.Now().UTC()
 	result, runnerErr := runDockerVerification(ctx, runner.Config{
-		Repo:    worktreePath,
+		Repo:    impactResult.WorktreePath,
 		Image:   *image,
-		Command: *command,
+		Command: selectedCommand,
 		Timeout: *timeout,
 	})
 	verificationCompleted := time.Now().UTC()
@@ -371,7 +387,7 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		toEvidenceFiles(files),
 		evidence.Verification{
 			Image:       *image,
-			Command:     *command,
+			Command:     selectedCommand,
 			StartedAt:   verificationStartedAt.Format(time.RFC3339Nano),
 			CompletedAt: verificationCompletedAt.Format(time.RFC3339Nano),
 			Duration:    verificationCompletedAt.Sub(verificationStartedAt).String(),
@@ -391,7 +407,8 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 		},
 		provenance,
 		evidence.ReplayInputs{
-			Command:                       *command,
+			Command:                       selectedCommand,
+			Mode:                          mode,
 			Timeout:                       (*timeout).String(),
 			ResolvedBaseCommit:            resolvedBase,
 			ResolvedHeadCommit:            resolvedHead,
@@ -399,6 +416,7 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 			NormalizedPolicyConfiguration: normalizedPolicy,
 			NormalizedPolicyHash:          policyHash,
 		},
+		impactAnalysisForEvidence(mode, impactResult),
 	)
 	if result.Image != "" {
 		report.Verification.Image = result.Image
@@ -471,7 +489,7 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 	if err := json.Unmarshal(data, &report); err != nil {
 		return fmt.Errorf("malformed JSON: %w", err)
 	}
-	if report.SchemaVersion != "1.3" {
+	if report.SchemaVersion != "1.3" && report.SchemaVersion != "1.4" {
 		return fmt.Errorf("unsupported schema version %q", report.SchemaVersion)
 	}
 	if report.Provenance.ResolvedBaseCommit == "" || report.Provenance.ResolvedHeadCommit == "" {
@@ -494,8 +512,14 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("invalid timeout: %w", err)
 	}
 
-	resolvedBase := report.Provenance.ResolvedBaseCommit
-	resolvedHead := report.Provenance.ResolvedHeadCommit
+	resolvedBase := report.ReplayInputs.ResolvedBaseCommit
+	if resolvedBase == "" {
+		resolvedBase = report.Provenance.ResolvedBaseCommit
+	}
+	resolvedHead := report.ReplayInputs.ResolvedHeadCommit
+	if resolvedHead == "" {
+		resolvedHead = report.Provenance.ResolvedHeadCommit
+	}
 	if resolvedBase == "" || resolvedHead == "" {
 		return errors.New("unavailable Git commit")
 	}
@@ -508,13 +532,34 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), parseDuration(report.ReplayInputs.Timeout))
 	defer cancel()
-	worktreePath, cleanup, err := createDetachedWorktree(ctx, *repo, resolvedHead)
-	if err != nil {
-		return err
+	mode := strings.TrimSpace(report.ReplayInputs.Mode)
+	if mode == "" {
+		mode = impact.ModeCommand
+	}
+	selectedCommand := report.ReplayInputs.Command
+	originalGeneratedCommand := strings.TrimSpace(report.ImpactAnalysis.GeneratedTestCommand)
+	worktreePath := ""
+	var cleanup func() error
+	if mode == impact.ModeAutoTestGo {
+		analysis, cleanupFn, err := analyzeImpact(ctx, *repo, report.BaseRevision, report.HeadRevision, resolvedBase, resolvedHead)
+		if err != nil {
+			return err
+		}
+		cleanup = cleanupFn
+		worktreePath = analysis.WorktreePath
+		selectedCommand = analysis.GeneratedTestCommand
+	} else {
+		var err error
+		worktreePath, cleanup, err = createDetachedWorktree(ctx, *repo, resolvedHead)
+		if err != nil {
+			return err
+		}
 	}
 	defer func() {
-		if cleanupErr := cleanup(); cleanupErr != nil {
-			_ = cleanupErr
+		if cleanup != nil {
+			if cleanupErr := cleanup(); cleanupErr != nil {
+				_ = cleanupErr
+			}
 		}
 	}()
 
@@ -539,7 +584,7 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 	result, runnerErr := runDockerVerification(ctx, runner.Config{
 		Repo:    worktreePath,
 		Image:   imageReference,
-		Command: report.ReplayInputs.Command,
+		Command: selectedCommand,
 		Timeout: parseDuration(report.ReplayInputs.Timeout),
 	})
 
@@ -565,6 +610,9 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 	if !comparison.VerificationStatus || !comparison.VerificationExitCode || !comparison.PolicyStatus || !comparison.OverallStatus {
 		status = "mismatched"
 	}
+	if mode == impact.ModeAutoTestGo && originalGeneratedCommand != "" && originalGeneratedCommand != selectedCommand {
+		status = "mismatched"
+	}
 	if runnerErr != nil {
 		status = "replay_failed"
 	}
@@ -585,7 +633,7 @@ func runReplay(args []string, stdout, stderr io.Writer) error {
 		ReplayImageIdentity:        imageReference,
 		Verification: evidence.Verification{
 			Image:       imageReference,
-			Command:     report.ReplayInputs.Command,
+			Command:     selectedCommand,
 			StartedAt:   replayStarted.Format(time.RFC3339Nano),
 			CompletedAt: replayCompleted.Format(time.RFC3339Nano),
 			Duration:    replayCompleted.Sub(replayStarted).String(),

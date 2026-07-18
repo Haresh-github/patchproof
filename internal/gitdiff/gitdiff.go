@@ -1,6 +1,7 @@
 package gitdiff
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -15,7 +16,7 @@ type ChangedFile struct {
 
 // ChangedFiles returns the changed files between base and head in the provided repository.
 func ChangedFiles(repo, base, head string) ([]ChangedFile, error) {
-	command := exec.Command("git", "-C", repo, "diff", "--name-status", "-z", "--find-renames", base, head)
+	command := exec.CommandContext(context.Background(), "git", "-C", repo, "diff", "--name-status", "-z", "--find-renames", base, head)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("git diff failed: %w: %s", err, strings.TrimSpace(string(output)))

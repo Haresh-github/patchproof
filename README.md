@@ -38,6 +38,31 @@ Example evidence report:
 }
 ```
 
+## Impact command
+
+PatchProof can analyze changed Go files and select only the repository-local Go packages that are directly affected or depend on those packages.
+
+```sh
+go run ./cmd/patchproof impact \
+  --repo . \
+  --base HEAD~1 \
+  --head HEAD
+```
+
+The impact command uses a temporary detached Git worktree at the exact head revision and builds a repository-local package graph with `go list -json -e ./...`. It is intended for Go repositories only.
+
+Example package dependency graph:
+
+```mermaid
+graph LR
+  a[example.com/repo/a] --> b[example.com/repo/b]
+  b --> c[example.com/repo/c]
+```
+
+When `a` changes, PatchProof selects tests for `a`, `b`, and `c`. When a documentation-only change or another non-Go change cannot affect Go code, no Go test packages are selected. When the package graph is unsafe to build, PatchProof falls back to all repository-local Go packages and records the reason in evidence.
+
+Impact analysis is an optimization, not proof that unrelated tests cannot fail.
+
 ## Run command
 
 PatchProof can also run a command inside a constrained Docker container:
@@ -66,7 +91,7 @@ The runner does not mount the Docker socket, home directory, SSH keys, credentia
 
 ## Verify command
 
-The combined verify workflow compares the requested base and head revisions, creates a temporary detached worktree at the exact head revision, runs the requested command inside Docker against that worktree, and writes evidence JSON.
+The combined verify workflow compares the requested base and head revisions, creates a temporary detached worktree at the exact head revision, runs either an explicit command or automatically selected Go package tests inside Docker against that worktree, and writes evidence JSON.
 
 ```sh
 go run ./cmd/patchproof verify \
@@ -75,6 +100,19 @@ go run ./cmd/patchproof verify \
   --head HEAD \
   --image golang:1.26 \
   --command "go test ./..." \
+  --timeout 2m \
+  --output evidence.json
+```
+
+To let PatchProof select the Go test packages automatically, replace `--command` with `--auto-test-go`:
+
+```sh
+go run ./cmd/patchproof verify \
+  --repo . \
+  --base HEAD~1 \
+  --head HEAD \
+  --image golang:1.26 \
+  --auto-test-go \
   --timeout 2m \
   --output evidence.json
 ```
@@ -187,7 +225,7 @@ When a policy evaluation fails, PatchProof still writes the evidence JSON report
 
 ```json
 {
-  "schema_version": "1.3",
+  "schema_version": "1.4",
   "run_id": "0123456789abcdef0123456789abcdef",
   "created_at": "2026-07-17T12:34:56.789012345Z",
   "completed_at": "2026-07-17T12:35:00.123456789Z",
@@ -204,7 +242,7 @@ When a policy evaluation fails, PatchProof still writes the evidence JSON report
   ],
   "verification": {
     "image": "golang:1.26",
-    "command": "go test ./...",
+    "command": "go test example.com/repo/a example.com/repo/b example.com/repo/c",
     "started_at": "2026-07-17T12:34:56.789012345Z",
     "completed_at": "2026-07-17T12:35:00.123456789Z",
     "duration": "3.333s",
@@ -213,6 +251,36 @@ When a policy evaluation fails, PatchProof still writes the evidence JSON report
     "stderr": "",
     "timed_out": false,
     "status": "passed"
+  },
+  "impact_analysis": {
+    "mode": "auto-test-go",
+    "directly_changed_packages": [
+      "example.com/repo/a"
+    ],
+    "affected_packages": [
+      "example.com/repo/a",
+      "example.com/repo/b",
+      "example.com/repo/c"
+    ],
+    "selected_test_packages": [
+      "example.com/repo/a",
+      "example.com/repo/b",
+      "example.com/repo/c"
+    ],
+    "fallback_to_all_packages": false,
+    "fallback_reason": "",
+    "selection_reasons": {
+      "example.com/repo/a": [
+        "changed Go file a/a.go"
+      ],
+      "example.com/repo/b": [
+        "imports changed package example.com/repo/a"
+      ],
+      "example.com/repo/c": [
+        "imports affected package example.com/repo/b"
+      ]
+    },
+    "generated_test_command": "go test example.com/repo/a example.com/repo/b example.com/repo/c"
   },
   "provenance": {
     "requested_base_revision": "HEAD~1",
@@ -226,7 +294,8 @@ When a policy evaluation fails, PatchProof still writes the evidence JSON report
     "docker_version": "24.0"
   },
   "replay_inputs": {
-    "command": "go test ./...",
+    "mode": "auto-test-go",
+    "command": "go test example.com/repo/a example.com/repo/b example.com/repo/c",
     "timeout": "2m",
     "resolved_base_commit": "0123456789abcdef0123456789abcdef01234567",
     "resolved_head_commit": "89abcdef0123456789abcdef0123456789abcdef",
@@ -239,7 +308,7 @@ Verification always runs against the exact requested head revision rather than a
 
 ### Replay command
 
-PatchProof can replay a previous verification from its evidence file using the exact resolved base and head commits, the original verification command, timeout, and immutable image reference when available:
+PatchProof can replay a previous verification from its evidence file using the exact resolved base and head commits, the original execution mode, the original verification command, timeout, and immutable image reference when available:
 
 ```sh
 go run ./cmd/patchproof replay \
@@ -249,6 +318,8 @@ go run ./cmd/patchproof replay \
 ```
 
 Replay uses a temporary detached Git worktree and always cleans it up after the run. It never mutates the user's original working tree.
+
+When the original run used `--auto-test-go`, replay reruns impact analysis for the same resolved commits and reproduces the package selection process before invoking Docker.
 
 ### Complete verify-and-replay example
 
@@ -339,7 +410,7 @@ Replay confirms observable results, not an AI model's reasoning.
 
 ### GitHub pull-request workflow
 
-PatchProof includes a GitHub Actions workflow at [.github/workflows/patchproof.yml](.github/workflows/patchproof.yml) that runs on pull requests. The workflow checks out the pull request head commit, runs formatting, vetting, tests, and a CLI build, then runs PatchProof against the requested base and head revisions using Docker verification.
+PatchProof includes a GitHub Actions workflow at [.github/workflows/patchproof.yml](.github/workflows/patchproof.yml) that runs on pull requests. The workflow checks out the pull request head commit, runs formatting, vetting, tests, and a CLI build, then runs PatchProof against the requested base and head revisions using Docker verification with `--auto-test-go`.
 
 When PatchProof finishes, the workflow always uploads the generated evidence file as an artifact named `patchproof-evidence-<pull-request-number>` and writes a concise summary to the GitHub Actions job summary. Policy failures are preserved in the evidence JSON and cause the workflow to fail after the artifact upload step so that the evidence remains available for inspection.
 

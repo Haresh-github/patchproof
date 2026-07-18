@@ -40,6 +40,17 @@ type Verification struct {
 	Status      string `json:"status"`
 }
 
+type ImpactAnalysis struct {
+	Mode                    string              `json:"mode"`
+	DirectlyChangedPackages []string            `json:"directly_changed_packages"`
+	AffectedPackages        []string            `json:"affected_packages"`
+	SelectedTestPackages    []string            `json:"selected_test_packages"`
+	FallbackToAllPackages   bool                `json:"fallback_to_all_packages"`
+	FallbackReason          string              `json:"fallback_reason"`
+	SelectionReasons        map[string][]string `json:"selection_reasons"`
+	GeneratedTestCommand    string              `json:"generated_test_command"`
+}
+
 type PolicyFinding struct {
 	RuleID        string   `json:"rule_id"`
 	Severity      string   `json:"severity"`
@@ -70,6 +81,7 @@ type Provenance struct {
 
 type ReplayInputs struct {
 	Command                       string         `json:"command,omitempty"`
+	Mode                          string         `json:"mode,omitempty"`
 	Timeout                       string         `json:"timeout,omitempty"`
 	ResolvedBaseCommit            string         `json:"resolved_base_commit,omitempty"`
 	ResolvedHeadCommit            string         `json:"resolved_head_commit,omitempty"`
@@ -79,20 +91,21 @@ type ReplayInputs struct {
 }
 
 type VerificationReport struct {
-	SchemaVersion string        `json:"schema_version"`
-	RunID         string        `json:"run_id"`
-	CreatedAt     string        `json:"created_at"`
-	CompletedAt   string        `json:"completed_at"`
-	Duration      string        `json:"duration"`
-	Status        string        `json:"status"`
-	Repository    string        `json:"repository"`
-	BaseRevision  string        `json:"base_revision"`
-	HeadRevision  string        `json:"head_revision"`
-	ChangedFiles  []ChangedFile `json:"changed_files"`
-	Verification  Verification  `json:"verification"`
-	Policy        Policy        `json:"policy"`
-	Provenance    Provenance    `json:"provenance,omitempty"`
-	ReplayInputs  ReplayInputs  `json:"replay_inputs,omitempty"`
+	SchemaVersion  string         `json:"schema_version"`
+	RunID          string         `json:"run_id"`
+	CreatedAt      string         `json:"created_at"`
+	CompletedAt    string         `json:"completed_at"`
+	Duration       string         `json:"duration"`
+	Status         string         `json:"status"`
+	Repository     string         `json:"repository"`
+	BaseRevision   string         `json:"base_revision"`
+	HeadRevision   string         `json:"head_revision"`
+	ChangedFiles   []ChangedFile  `json:"changed_files"`
+	Verification   Verification   `json:"verification"`
+	Policy         Policy         `json:"policy"`
+	Provenance     Provenance     `json:"provenance,omitempty"`
+	ReplayInputs   ReplayInputs   `json:"replay_inputs,omitempty"`
+	ImpactAnalysis ImpactAnalysis `json:"impact_analysis,omitempty"`
 }
 
 type ReplayComparison struct {
@@ -122,10 +135,17 @@ type ReplayReport struct {
 	HeadRevision               string           `json:"head_revision,omitempty"`
 }
 
-func NewVerificationReport(repository, baseRevision, headRevision string, changedFiles []ChangedFile, verification Verification, policy Policy, provenance Provenance, replayInputs ReplayInputs) VerificationReport {
+func NewVerificationReport(repository, baseRevision, headRevision string, changedFiles []ChangedFile, verification Verification, policy Policy, provenance Provenance, replayInputs ReplayInputs, impactAnalysis ...ImpactAnalysis) VerificationReport {
 	files := changedFiles
 	if files == nil {
 		files = []ChangedFile{}
+	}
+	analysis := ImpactAnalysis{}
+	if len(impactAnalysis) > 0 {
+		analysis = impactAnalysis[0]
+	}
+	if analysis.SelectionReasons == nil {
+		analysis.SelectionReasons = map[string][]string{}
 	}
 	createdAt := utcNow().Format(time.RFC3339Nano)
 	completedAt := createdAt
@@ -142,20 +162,21 @@ func NewVerificationReport(repository, baseRevision, headRevision string, change
 		}
 	}
 	return VerificationReport{
-		SchemaVersion: "1.3",
-		RunID:         NewRunID(),
-		CreatedAt:     createdAt,
-		CompletedAt:   completedAt,
-		Duration:      duration,
-		Status:        verification.Status,
-		Repository:    repository,
-		BaseRevision:  baseRevision,
-		HeadRevision:  headRevision,
-		ChangedFiles:  files,
-		Verification:  verification,
-		Policy:        policy,
-		Provenance:    provenance,
-		ReplayInputs:  replayInputs,
+		SchemaVersion:  "1.4",
+		RunID:          NewRunID(),
+		CreatedAt:      createdAt,
+		CompletedAt:    completedAt,
+		Duration:       duration,
+		Status:         verification.Status,
+		Repository:     repository,
+		BaseRevision:   baseRevision,
+		HeadRevision:   headRevision,
+		ChangedFiles:   files,
+		Verification:   verification,
+		Policy:         policy,
+		Provenance:     provenance,
+		ReplayInputs:   replayInputs,
+		ImpactAnalysis: analysis,
 	}
 }
 
