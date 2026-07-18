@@ -13,24 +13,39 @@ import (
 func TestDockerArgsUseExecEnabledTmpDirAndEnvironment(t *testing.T) {
 	args := dockerArgs(Config{Repo: "/tmp/repo", Image: "golang:1.26", Command: "go test ./...", Timeout: 2 * time.Minute})
 
-	var foundTmpMount, foundEnv bool
+	var foundTmpMount bool
 	for index := 0; index < len(args)-1; index++ {
 		if args[index] == "--tmpfs" && args[index+1] == "/tmp:rw,nosuid,nodev,exec,size=512m" {
 			foundTmpMount = true
-		}
-		if args[index] == "--env" {
-			switch args[index+1] {
-			case "TMPDIR=/tmp", "GOTMPDIR=/tmp/go-tmp", "GOCACHE=/tmp/go-cache", "GOPATH=/tmp/gopath", "HOME=/tmp/home":
-				foundEnv = true
-			}
 		}
 	}
 
 	if !foundTmpMount {
 		t.Fatalf("docker args = %q, want /tmp tmpfs mount", args)
 	}
-	if !foundEnv {
-		t.Fatalf("docker args = %q, want Go environment variables", args)
+	for _, want := range []string{
+		"TMPDIR=/tmp",
+		"GOTMPDIR=/tmp/go-tmp",
+		"GOCACHE=/tmp/go-cache",
+		"GOPATH=/tmp/gopath",
+		"GOMODCACHE=/tmp/gomodcache",
+		"HOME=/tmp/home",
+	} {
+		if !containsArgPair(args, "--env", want) {
+			t.Fatalf("docker args = %q, want environment %q", args, want)
+		}
+	}
+}
+
+func TestDockerArgsMountsHostGoModCacheWhenAvailable(t *testing.T) {
+	goModCache := t.TempDir()
+	t.Setenv("GOMODCACHE", goModCache)
+	t.Setenv("GOPATH", "")
+
+	args := dockerArgs(Config{Repo: "/tmp/repo", Image: "golang:1.26", Command: "go test ./...", Timeout: 2 * time.Minute})
+
+	if !containsArgPair(args, "-v", goModCache+":/tmp/gomodcache:ro") {
+		t.Fatalf("docker args = %q, want Go module cache mount", args)
 	}
 }
 
@@ -110,4 +125,13 @@ func TestRunIntegrationWithDocker(t *testing.T) {
 	if result.ExitCode != 0 {
 		t.Fatalf("exit code = %d, want 0\nstdout: %s\nstderr: %s", result.ExitCode, result.Stdout, result.Stderr)
 	}
+}
+
+func containsArgPair(args []string, key, value string) bool {
+	for index := 0; index < len(args)-1; index++ {
+		if args[index] == key && args[index+1] == value {
+			return true
+		}
+	}
+	return false
 }
