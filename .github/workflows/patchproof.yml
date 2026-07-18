@@ -50,7 +50,7 @@ jobs:
             --base "${{ github.event.pull_request.base.sha }}" \
             --head "${{ github.event.pull_request.head.sha }}" \
             --image golang:1.26 \
-            --command "go test ./..." \
+            --auto-test-go \
             --timeout 2m \
             --policy .patchproof/ci-policy.json \
             --output patchproof-evidence.json
