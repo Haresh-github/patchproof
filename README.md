@@ -234,3 +234,5 @@ The workflow is initially configured for Go repositories and uses the repository
 - Docker must be available on the host to run verification jobs.
 
 PatchProof development continues.
+
+GitHub Actions integration test.
