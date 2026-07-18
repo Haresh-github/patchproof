@@ -27,6 +27,33 @@ type Report struct {
 	ChangedFiles  []ChangedFile `json:"changed_files"`
 }
 
+type Verification struct {
+	Image       string `json:"image"`
+	Command     string `json:"command"`
+	StartedAt   string `json:"started_at"`
+	CompletedAt string `json:"completed_at"`
+	Duration    string `json:"duration"`
+	ExitCode    int    `json:"exit_code"`
+	Stdout      string `json:"stdout"`
+	Stderr      string `json:"stderr"`
+	TimedOut    bool   `json:"timed_out"`
+	Status      string `json:"status"`
+}
+
+type VerificationReport struct {
+	SchemaVersion string        `json:"schema_version"`
+	RunID         string        `json:"run_id"`
+	CreatedAt     string        `json:"created_at"`
+	CompletedAt   string        `json:"completed_at"`
+	Duration      string        `json:"duration"`
+	Status        string        `json:"status"`
+	Repository    string        `json:"repository"`
+	BaseRevision  string        `json:"base_revision"`
+	HeadRevision  string        `json:"head_revision"`
+	ChangedFiles  []ChangedFile `json:"changed_files"`
+	Verification  Verification  `json:"verification"`
+}
+
 func NewReport(repository, baseRevision, headRevision string, changedFiles []ChangedFile) Report {
 	files := changedFiles
 	if files == nil {
@@ -34,7 +61,7 @@ func NewReport(repository, baseRevision, headRevision string, changedFiles []Cha
 	}
 	return Report{
 		SchemaVersion: "1.0",
-		RunID:         newRunID(),
+		RunID:         NewRunID(),
 		CreatedAt:     utcNow().Format(time.RFC3339Nano),
 		Status:        "analysis_completed",
 		Repository:    repository,
@@ -45,6 +72,14 @@ func NewReport(repository, baseRevision, headRevision string, changedFiles []Cha
 }
 
 func WriteReport(path string, report Report) error {
+	return writeJSON(path, report)
+}
+
+func WriteVerificationReport(path string, report VerificationReport) error {
+	return writeJSON(path, report)
+}
+
+func writeJSON(path string, report any) error {
 	if info, err := os.Stat(path); err == nil && info.IsDir() {
 		return fmt.Errorf("output path is a directory: %s", path)
 	} else if err != nil && !os.IsNotExist(err) {
@@ -83,7 +118,7 @@ func WriteReport(path string, report Report) error {
 	return nil
 }
 
-func newRunID() string {
+func NewRunID() string {
 	var buf [16]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		return "00000000000000000000000000000000"

@@ -9,22 +9,22 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"patchproof/internal/evidence"
+	"patchproof/internal/gitdiff"
 	"patchproof/internal/runner"
 )
 
-type changedFile struct {
-	Status  string `json:"status"`
-	Path    string `json:"path"`
-	OldPath string `json:"old_path,omitempty"`
-}
+type changedFile = gitdiff.ChangedFile
 
 type diffResult struct {
 	Files []changedFile `json:"files"`
 }
+
+var runDockerVerification = runner.Run
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
@@ -35,7 +35,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("expected a command (available: diff, run)")
+		return errors.New("expected a command (available: diff, run, verify)")
 	}
 
 	switch args[0] {
@@ -43,6 +43,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runDiff(args[1:], stdout, stderr)
 	case "run":
 		return runVerification(args[1:], stdout, stderr)
+	case "verify":
+		return runVerify(args[1:], stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -142,64 +144,213 @@ func runVerification(args []string, stdout, stderr io.Writer) error {
 	return fmt.Errorf("verification failed with status %q", result.Status)
 }
 
+func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
+	flags := flag.NewFlagSet("verify", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	repo := flags.String("repo", ".", "path to the Git repository")
+	base := flags.String("base", "", "base Git revision")
+	head := flags.String("head", "", "head Git revision")
+	image := flags.String("image", "", "Docker image to run")
+	command := flags.String("command", "", "command to run inside the container")
+	timeout := flags.Duration("timeout", 2*time.Minute, "timeout for the container command")
+	output := flags.String("output", "", "path to write verification evidence JSON")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	for _, pair := range []struct {
+		name  string
+		value string
+	}{
+		{name: "--repo", value: *repo},
+		{name: "--base", value: *base},
+		{name: "--head", value: *head},
+		{name: "--image", value: *image},
+		{name: "--command", value: *command},
+		{name: "--output", value: *output},
+	} {
+		if strings.TrimSpace(pair.value) == "" {
+			return fmt.Errorf("%s is required", pair.name)
+		}
+	}
+	if *timeout <= 0 {
+		return errors.New("--timeout must be greater than zero")
+	}
+
+	if err := validateRepository(*repo); err != nil {
+		return err
+	}
+	if err := validateRevision(*repo, *base, "base"); err != nil {
+		return err
+	}
+	if err := validateRevision(*repo, *head, "head"); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+
+	files, err := gitChangedFiles(*repo, *base, *head)
+	if err != nil {
+		return err
+	}
+
+	worktreePath, cleanup, err := createDetachedWorktree(ctx, *repo, *head)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cleanupErr := cleanup(); cleanupErr != nil && retErr == nil {
+			retErr = cleanupErr
+		}
+	}()
+
+	verificationStarted := time.Now().UTC()
+	result, runnerErr := runDockerVerification(ctx, runner.Config{
+		Repo:    worktreePath,
+		Image:   *image,
+		Command: *command,
+		Timeout: *timeout,
+	})
+	verificationCompleted := time.Now().UTC()
+
+	verificationStatus := result.Status
+	if verificationStatus == "" {
+		verificationStatus = "runner_error"
+	}
+	verificationStartedAt := verificationStarted
+	if !result.StartedAt.IsZero() {
+		verificationStartedAt = result.StartedAt.UTC()
+	}
+	verificationCompletedAt := verificationCompleted
+	if !result.CompletedAt.IsZero() {
+		verificationCompletedAt = result.CompletedAt.UTC()
+	}
+
+	report := evidence.VerificationReport{
+		SchemaVersion: "1.1",
+		RunID:         evidence.NewRunID(),
+		CreatedAt:     verificationStartedAt.Format(time.RFC3339Nano),
+		CompletedAt:   verificationCompletedAt.Format(time.RFC3339Nano),
+		Duration:      verificationCompletedAt.Sub(verificationStartedAt).String(),
+		Status:        verificationStatus,
+		Repository:    *repo,
+		BaseRevision:  *base,
+		HeadRevision:  *head,
+		ChangedFiles:  toEvidenceFiles(files),
+		Verification: evidence.Verification{
+			Image:       *image,
+			Command:     *command,
+			StartedAt:   verificationStartedAt.Format(time.RFC3339Nano),
+			CompletedAt: verificationCompletedAt.Format(time.RFC3339Nano),
+			Duration:    verificationCompletedAt.Sub(verificationStartedAt).String(),
+			ExitCode:    result.ExitCode,
+			Stdout:      result.Stdout,
+			Stderr:      result.Stderr,
+			TimedOut:    result.TimedOut,
+			Status:      verificationStatus,
+		},
+	}
+	if result.Image != "" {
+		report.Verification.Image = result.Image
+	}
+	if result.Command != "" {
+		report.Verification.Command = result.Command
+	}
+
+	if writeErr := evidence.WriteVerificationReport(*output, report); writeErr != nil {
+		return fmt.Errorf("write evidence report: %w", writeErr)
+	}
+
+	encoder := json.NewEncoder(stdout)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(report); err != nil {
+		return err
+	}
+
+	if runnerErr != nil {
+		return fmt.Errorf("verification runner error: %w", runnerErr)
+	}
+	if result.Status == "passed" {
+		return nil
+	}
+	return fmt.Errorf("verification failed with status %q", result.Status)
+}
+
+func validateRepository(repo string) error {
+	if strings.TrimSpace(repo) == "" {
+		return errors.New("--repo is required")
+	}
+	if info, err := os.Stat(repo); err != nil {
+		return fmt.Errorf("repository path %q does not exist: %w", repo, err)
+	} else if !info.IsDir() {
+		return fmt.Errorf("repository path %q is not a directory", repo)
+	}
+	command := exec.CommandContext(context.Background(), "git", "-C", repo, "rev-parse", "--is-inside-work-tree")
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("repository %q is not a Git repository: %w", repo, err)
+	}
+	if strings.TrimSpace(string(output)) != "true" {
+		return fmt.Errorf("repository %q is not a Git repository", repo)
+	}
+	return nil
+}
+
+func validateRevision(repo, revision, label string) error {
+	command := exec.CommandContext(context.Background(), "git", "-C", repo, "rev-parse", "--verify", revision+"^{commit}")
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s revision %q does not exist", label, revision)
+	}
+	if strings.TrimSpace(string(output)) == "" {
+		return fmt.Errorf("%s revision %q does not exist", label, revision)
+	}
+	return nil
+}
+
+func createDetachedWorktree(ctx context.Context, repo, head string) (string, func() error, error) {
+	tempDir, err := os.MkdirTemp("", "patchproof-worktree-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("create temporary directory: %w", err)
+	}
+	worktreePath := filepath.Join(tempDir, "worktree")
+	addCmd := exec.CommandContext(ctx, "git", "-C", repo, "worktree", "add", "--detach", worktreePath, head)
+	if output, err := addCmd.CombinedOutput(); err != nil {
+		_ = os.RemoveAll(tempDir)
+		return "", nil, fmt.Errorf("create detached worktree: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	cleanup := func() error {
+		removeCmd := exec.CommandContext(context.Background(), "git", "-C", repo, "worktree", "remove", "--force", worktreePath)
+		if err := removeCmd.Run(); err != nil {
+			return fmt.Errorf("remove detached worktree: %w", err)
+		}
+		if err := os.RemoveAll(tempDir); err != nil {
+			return fmt.Errorf("remove temporary worktree directory: %w", err)
+		}
+		return nil
+	}
+	return worktreePath, cleanup, nil
+}
+
 func gitChangedFiles(repo, base, head string) ([]changedFile, error) {
-	command := exec.Command("git", "-C", repo, "diff", "--name-status", "-z", "--find-renames", base, head)
-	output, err := command.Output()
+	files, err := gitdiff.ChangedFiles(repo, base, head)
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return nil, fmt.Errorf("git diff failed: %s", strings.TrimSpace(string(exitErr.Stderr)))
-		}
-		return nil, fmt.Errorf("run git diff: %w", err)
+		return nil, err
 	}
-
-	files, err := parseNameStatus(output)
-	if err != nil {
-		return nil, fmt.Errorf("parse git diff output: %w", err)
+	result := make([]changedFile, 0, len(files))
+	for _, file := range files {
+		result = append(result, changedFile{Status: file.Status, Path: file.Path, OldPath: file.OldPath})
 	}
-	return files, nil
+	return result, nil
 }
 
-func parseNameStatus(output []byte) ([]changedFile, error) {
-	files := make([]changedFile, 0)
-	fields := strings.Split(string(output), "\x00")
-	for index := 0; index < len(fields)-1; {
-		statusCode := fields[index]
-		index++
-		if statusCode == "" || index >= len(fields)-1 {
-			return nil, errors.New("malformed name-status output")
-		}
-
-		status, renamed := normalizeStatus(statusCode)
-		if status == "" {
-			return nil, fmt.Errorf("unsupported Git status %q", statusCode)
-		}
-		if renamed {
-			if index+1 >= len(fields)-1 {
-				return nil, errors.New("malformed rename entry")
-			}
-			files = append(files, changedFile{Status: status, OldPath: fields[index], Path: fields[index+1]})
-			index += 2
-			continue
-		}
-
-		files = append(files, changedFile{Status: status, Path: fields[index]})
-		index++
+func toEvidenceFiles(files []changedFile) []evidence.ChangedFile {
+	converted := make([]evidence.ChangedFile, 0, len(files))
+	for _, file := range files {
+		converted = append(converted, evidence.ChangedFile{Status: file.Status, Path: file.Path, OldPath: file.OldPath})
 	}
-	return files, nil
-}
-
-func normalizeStatus(status string) (string, bool) {
-	switch status[0] {
-	case 'A':
-		return "added", false
-	case 'M':
-		return "modified", false
-	case 'D':
-		return "deleted", false
-	case 'R':
-		return "renamed", true
-	default:
-		return "", false
-	}
+	return converted
 }

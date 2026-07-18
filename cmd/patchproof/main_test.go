@@ -2,12 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"patchproof/internal/runner"
 )
 
 func TestDiffCommandReportsChangedFiles(t *testing.T) {
@@ -143,6 +148,193 @@ func TestRunCommandUsesRunnerAndPrintsJSON(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "\"status\": \"passed\"") {
 		t.Fatalf("stdout = %q, want passed status", stdout.String())
+	}
+}
+
+func TestVerifyCommandWritesEvidenceForPassingRun(t *testing.T) {
+	repo := newTestRepo(t)
+	base := git(t, repo, "rev-parse", "HEAD")
+	writeFile(t, repo, "app.txt", "hello\n")
+	git(t, repo, "add", "app.txt")
+	git(t, repo, "commit", "-m", "head")
+	head := git(t, repo, "rev-parse", "HEAD")
+	outputPath := filepath.Join(t.TempDir(), "evidence.json")
+
+	prev := runDockerVerification
+	runDockerVerification = func(ctx context.Context, cfg runner.Config) (runner.Result, error) {
+		return runner.Result{Status: "passed", ExitCode: 0, Stdout: "ok", Stderr: "", StartedAt: time.Now().UTC(), CompletedAt: time.Now().UTC(), Duration: "1s"}, nil
+	}
+	defer func() { runDockerVerification = prev }()
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	err := run([]string{"verify", "--repo", repo, "--base", base, "--head", head, "--image", "golang:1.26", "--command", "go test ./...", "--timeout", "1s", "--output", outputPath}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("verify run: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "\"schema_version\": \"1.1\"") {
+		t.Fatalf("stdout = %q, want verification schema version", stdout.String())
+	}
+
+	data, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatalf("read evidence file: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil {
+		t.Fatalf("decode evidence: %v", err)
+	}
+	if payload["status"] != "passed" {
+		t.Fatalf("status = %v, want passed", payload["status"])
+	}
+	if payload["schema_version"] != "1.1" {
+		t.Fatalf("schema_version = %v, want 1.1", payload["schema_version"])
+	}
+	if payload["verification"] == nil {
+		t.Fatal("verification object missing")
+	}
+}
+
+func TestVerifyCommandWritesEvidenceForFailedRun(t *testing.T) {
+	repo := newTestRepo(t)
+	base := git(t, repo, "rev-parse", "HEAD")
+	writeFile(t, repo, "app.txt", "hello\n")
+	git(t, repo, "add", "app.txt")
+	git(t, repo, "commit", "-m", "head")
+	head := git(t, repo, "rev-parse", "HEAD")
+	outputPath := filepath.Join(t.TempDir(), "evidence.json")
+
+	prev := runDockerVerification
+	runDockerVerification = func(ctx context.Context, cfg runner.Config) (runner.Result, error) {
+		return runner.Result{Status: "failed", ExitCode: 1, Stdout: "", Stderr: "test failed", StartedAt: time.Now().UTC(), CompletedAt: time.Now().UTC(), Duration: "1s"}, nil
+	}
+	defer func() { runDockerVerification = prev }()
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	err := run([]string{"verify", "--repo", repo, "--base", base, "--head", head, "--image", "golang:1.26", "--command", "go test ./...", "--timeout", "1s", "--output", outputPath}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("expected verification failure")
+	}
+	data, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatalf("read evidence file: %v", err)
+	}
+	if !strings.Contains(string(data), "\"status\": \"failed\"") {
+		t.Fatalf("evidence = %q, want failed status", string(data))
+	}
+}
+
+func TestVerifyCommandWritesEvidenceForRunnerError(t *testing.T) {
+	repo := newTestRepo(t)
+	base := git(t, repo, "rev-parse", "HEAD")
+	writeFile(t, repo, "app.txt", "hello\n")
+	git(t, repo, "add", "app.txt")
+	git(t, repo, "commit", "-m", "head")
+	head := git(t, repo, "rev-parse", "HEAD")
+	outputPath := filepath.Join(t.TempDir(), "evidence.json")
+
+	prev := runDockerVerification
+	runDockerVerification = func(ctx context.Context, cfg runner.Config) (runner.Result, error) {
+		return runner.Result{Status: "runner_error"}, errors.New("docker unavailable")
+	}
+	defer func() { runDockerVerification = prev }()
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	err := run([]string{"verify", "--repo", repo, "--base", base, "--head", head, "--image", "golang:1.26", "--command", "go test ./...", "--timeout", "1s", "--output", outputPath}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("expected runner error")
+	}
+	data, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatalf("read evidence file: %v", err)
+	}
+	if !strings.Contains(string(data), "\"status\": \"runner_error\"") {
+		t.Fatalf("evidence = %q, want runner_error status", string(data))
+	}
+	if !strings.Contains(string(data), "\"image\": \"golang:1.26\"") {
+		t.Fatalf("evidence = %q, want image field", string(data))
+	}
+}
+
+func TestVerifyCommandCleansTemporaryWorktree(t *testing.T) {
+	repo := newTestRepo(t)
+	base := git(t, repo, "rev-parse", "HEAD")
+	writeFile(t, repo, "hello.txt", "hello\n")
+	git(t, repo, "add", "hello.txt")
+	git(t, repo, "commit", "-m", "head")
+	head := git(t, repo, "rev-parse", "HEAD")
+
+	prev := runDockerVerification
+	runDockerVerification = func(ctx context.Context, cfg runner.Config) (runner.Result, error) {
+		return runner.Result{Status: "passed", ExitCode: 0, Stdout: "ok", Stderr: "", StartedAt: time.Now().UTC(), CompletedAt: time.Now().UTC(), Duration: "1s"}, nil
+	}
+	defer func() { runDockerVerification = prev }()
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	err := run([]string{"verify", "--repo", repo, "--base", base, "--head", head, "--image", "golang:1.26", "--command", "go test ./...", "--timeout", "1s", "--output", filepath.Join(t.TempDir(), "evidence.json")}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("verify run: %v", err)
+	}
+	output, err := exec.Command("git", "-C", repo, "worktree", "list", "--porcelain").CombinedOutput()
+	if err != nil {
+		t.Fatalf("list worktrees: %v\n%s", err, output)
+	}
+	if strings.Contains(string(output), "patchproof-worktree-") {
+		t.Fatalf("temporary worktree still present in output: %s", string(output))
+	}
+}
+
+func TestVerifyCommandRejectsInvalidRevisions(t *testing.T) {
+	repo := newTestRepo(t)
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	err := run([]string{"verify", "--repo", repo, "--base", "does-not-exist", "--head", "HEAD", "--image", "golang:1.26", "--command", "go test ./...", "--timeout", "1s", "--output", filepath.Join(t.TempDir(), "evidence.json")}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("expected invalid revision error")
+	}
+	if !strings.Contains(err.Error(), "base revision") {
+		t.Fatalf("error = %v, want base revision failure", err)
+	}
+}
+
+func TestVerifyCommandSupportsPathsWithSpaces(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "patch proof repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "init")
+	git(t, repo, "config", "user.name", "PatchProof Test")
+	git(t, repo, "config", "user.email", "patchproof@example.com")
+	writeFile(t, repo, "README.md", "hello\n")
+	git(t, repo, "add", ".")
+	git(t, repo, "commit", "-m", "initial")
+	base := git(t, repo, "rev-parse", "HEAD")
+	writeFile(t, repo, "second.txt", "hello\n")
+	git(t, repo, "add", "second.txt")
+	git(t, repo, "commit", "-m", "head")
+	head := git(t, repo, "rev-parse", "HEAD")
+	outputPath := filepath.Join(t.TempDir(), "output path", "evidence.json")
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	prev := runDockerVerification
+	runDockerVerification = func(ctx context.Context, cfg runner.Config) (runner.Result, error) {
+		return runner.Result{Status: "passed", ExitCode: 0, Stdout: "ok", Stderr: "", StartedAt: time.Now().UTC(), CompletedAt: time.Now().UTC(), Duration: "1s"}, nil
+	}
+	defer func() { runDockerVerification = prev }()
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	err := run([]string{"verify", "--repo", repo, "--base", base, "--head", head, "--image", "golang:1.26", "--command", "go test ./...", "--timeout", "1s", "--output", outputPath}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("verify run: %v", err)
+	}
+	if _, err := os.Stat(outputPath); err != nil {
+		t.Fatalf("stat evidence output: %v", err)
 	}
 }
 

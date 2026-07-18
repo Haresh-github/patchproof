@@ -1,6 +1,6 @@
 # PatchProof
 
-PatchProof is an open-source project that will verify software changes before they are merged. The first milestone provides a small command-line tool that compares two Git revisions and reports changed files as JSON. The second milestone adds optional evidence JSON generation for that Git analysis.
+PatchProof is an open-source project that verifies software changes before they are merged. The tool now supports Git diff analysis, isolated Docker verification, and a combined verify workflow that writes structured evidence.
 
 ## Diff command
 
@@ -38,8 +38,6 @@ Example evidence report:
 }
 ```
 
-This milestone records Git analysis only and does not execute untrusted code yet.
-
 ## Run command
 
 PatchProof can also run a command inside a constrained Docker container:
@@ -52,18 +50,113 @@ go run ./cmd/patchproof run \
   --timeout 2m
 ```
 
-The runner mounts the repository read-only at /workspace, sets /workspace as the container working directory, and applies the following restrictions:
+The runner mounts the repository read-only at `/workspace`, sets `/workspace` as the container working directory, and applies the following restrictions:
 
-- --rm
-- --network none
-- --read-only
-- --cap-drop ALL
-- --security-opt no-new-privileges
-- --pids-limit 256
-- --memory 512m
-- --cpus 1
-- --tmpfs /tmp:rw,noexec,nosuid,size=256m
+- `--rm`
+- `--network none`
+- `--read-only`
+- `--cap-drop ALL`
+- `--security-opt no-new-privileges`
+- `--pids-limit 256`
+- `--memory 512m`
+- `--cpus 1`
+- `--tmpfs /tmp:rw,nosuid,nodev,exec,size=512m`
 
-The runner does not mount the Docker socket, home directory, SSH keys, credentials, or secrets. The writable /tmp mount permits execution because compilers and test frameworks create executable temporary files there.
+The runner does not mount the Docker socket, home directory, SSH keys, credentials, or secrets.
 
-PatchProof development has started.
+## Verify command
+
+The combined verify workflow compares the requested base and head revisions, creates a temporary detached worktree at the exact head revision, runs the requested command inside Docker against that worktree, and writes evidence JSON.
+
+```sh
+go run ./cmd/patchproof verify \
+  --repo . \
+  --base HEAD~1 \
+  --head HEAD \
+  --image golang:1.26 \
+  --command "go test ./..." \
+  --timeout 2m \
+  --output evidence.json
+```
+
+### Full workflow
+
+1. Validate that the repository exists and is a Git repository.
+2. Validate that the base and head revisions both resolve to commits.
+3. Compute the changed files between the base and head revisions.
+4. Create a temporary detached Git worktree at the exact head revision.
+5. Run the requested command inside a constrained Docker container against that worktree.
+6. Write a verification evidence report as JSON, even when the command fails or times out.
+7. Remove the temporary worktree when the run completes.
+
+### Passing example
+
+```sh
+go run ./cmd/patchproof verify \
+  --repo . \
+  --base HEAD~1 \
+  --head HEAD \
+  --image golang:1.26 \
+  --command "go test ./..." \
+  --timeout 2m \
+  --output evidence.json
+```
+
+### Failing example
+
+```sh
+go run ./cmd/patchproof verify \
+  --repo . \
+  --base HEAD~1 \
+  --head HEAD \
+  --image golang:1.26 \
+  --command "go test ./..." \
+  --timeout 2m \
+  --output evidence.json
+```
+
+If the command exits non-zero, the verification report still writes and the CLI exits with a non-zero status.
+
+### Evidence example
+
+```json
+{
+  "schema_version": "1.1",
+  "run_id": "0123456789abcdef0123456789abcdef",
+  "created_at": "2026-07-17T12:34:56.789012345Z",
+  "completed_at": "2026-07-17T12:35:00.123456789Z",
+  "duration": "3.333s",
+  "status": "passed",
+  "repository": "/path/to/repository",
+  "base_revision": "HEAD~1",
+  "head_revision": "HEAD",
+  "changed_files": [
+    {
+      "status": "modified",
+      "path": "README.md"
+    }
+  ],
+  "verification": {
+    "image": "golang:1.26",
+    "command": "go test ./...",
+    "started_at": "2026-07-17T12:34:56.789012345Z",
+    "completed_at": "2026-07-17T12:35:00.123456789Z",
+    "duration": "3.333s",
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": "",
+    "timed_out": false,
+    "status": "passed"
+  }
+}
+```
+
+Verification always runs against the exact requested head revision rather than against uncommitted changes in the current working tree.
+
+### Current security limitations
+
+- The container is isolated with a read-only root filesystem, dropped capabilities, and network access disabled.
+- The implementation does not yet provide evidence signing, provenance, or trust delegation.
+- Docker must be available on the host to run verification jobs.
+
+PatchProof development continues.
