@@ -21,5 +21,29 @@ evidence.json
 *.sigstore.json
 *.key
 
+# Scratch evidence/report output from manual runs and CI-style invocations
+# (committed benchmark results belong under benchmarks/results/vX.Y.Z/,
+# not at the repository root).
+/evidence.json
+/replay-evidence.json
+/policy-failed-evidence.json
+/patchproof-evidence.json
+/patchproof.sarif
+/*.sarif
+/benchmark-results.json
+/benchmark-report.md
+
+# Release archives and checksums produced by `make build`/the release workflow
+/dist/
+*.tar.gz
+SHA256SUMS
+
 # Local verification-history archive used by the dashboard command
+# (.patchproof/ci-policy.json and .patchproof/policy.example.json remain
+# tracked because they were already committed before this rule existed)
 /.patchproof/
+
+# Generated runtime-observation trace output (should never persist past a
+# run, but ignore defensively in case a run is interrupted)
+*.strace
+/trace/

@@ -1,6 +1,110 @@
 # PatchProof
 
-PatchProof is an open-source project that verifies software changes before they are merged. The tool now supports Git diff analysis, isolated Docker verification, a combined verify workflow that writes structured evidence, replayable provenance records for prior verification runs, and Cosign-backed signed evidence bundles.
+**PatchProof re-runs a proposed code change's own tests inside an isolated container and produces signed, replayable evidence of the result — instead of asking a human or an LLM to just trust a diff.**
+
+> ⚠️ **Maturity notice:** PatchProof v0.1.0 is an experimental developer tool and not a production-hardened sandbox. Read [docs/threat-model.md](docs/threat-model.md) and [docs/limitations.md](docs/limitations.md) before relying on it for anything security-sensitive.
+
+## The problem
+
+Code review usually means reading a diff, and increasingly means asking an LLM to summarize or judge one. Neither approach actually *executes* the change, and neither produces a durable, checkable record of what was tested and what happened. PatchProof instead re-runs the affected tests inside a hardened, network-disabled Docker container against the exact requested commits, evaluates deterministic (non-LLM) policy rules, and writes a signed, replayable evidence report.
+
+## Key capabilities
+
+- **Git diff analysis** — added/modified/deleted/renamed files between two revisions.
+- **Go impact analysis** — builds a package dependency graph and selects only the Go packages actually affected by a change.
+- **Isolated Docker verification** — runs the real test command in a hardened, network-disabled container.
+- **Deterministic policy checks** — max changed files, denied paths, required test-file changes, required pass. No LLM judgment calls; see [ADR 0003](docs/adr/0003-deterministic-policies-not-llm.md).
+- **Evidence generation & replay** — a versioned JSON record of exactly what was checked, re-runnable later to confirm the same result.
+- **Signed evidence bundles** — detached Sigstore/Cosign signatures, key-based or keyless.
+- **OpenTelemetry tracing**, **SARIF reporting**, optional **strace-based runtime observation**, a **benchmark suite**, and a **local read-only history dashboard**.
+
+## Architecture overview
+
+```mermaid
+graph LR
+    A[Git diff + impact analysis] --> B[Temporary detached worktree]
+    B --> C[Hardened Docker verification]
+    C --> D[Deterministic policy evaluation]
+    D --> E[Signed, replayable evidence JSON]
+    E --> F[SARIF / dashboard / traces]
+```
+
+See [docs/architecture.md](docs/architecture.md) for the full breakdown of every stage, including provenance, replay, signing, tracing, SARIF, runtime observation, the benchmark suite, and the local dashboard.
+
+## Five-minute quick start
+
+Requirements: Go (matching [go.mod](go.mod)) and Docker.
+
+```sh
+git clone https://github.com/Haresh-github/patchproof.git
+cd patchproof
+make build
+./bin/patchproof version
+```
+
+## One complete verify example
+
+```sh
+./bin/patchproof verify \
+  --repo . \
+  --base HEAD~1 \
+  --head HEAD \
+  --image golang:1.26 \
+  --auto-test-go \
+  --timeout 2m \
+  --policy .patchproof/policy.example.json \
+  --output evidence.json
+```
+
+This resolves `HEAD~1`/`HEAD`, creates a temporary detached worktree, selects and runs the affected Go tests inside a hardened container, evaluates the given policy, and writes `evidence.json` — exiting non-zero if either the tests or the policy fail. See [docs/demo.md](docs/demo.md) for a runnable, ~2-minute walkthrough covering a pass, a policy block, evidence, runtime observation, and the dashboard.
+
+## Learn more
+
+- [Benchmark results](benchmarks/README.md) ([committed results](benchmarks/results/))
+- [Architecture](docs/architecture.md)
+- [Threat model](docs/threat-model.md)
+- [Demo (~2 minutes)](docs/demo.md)
+- [Limitations](docs/limitations.md) · [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md)
+
+## Feature matrix
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| Git diff | ✅ Available | `diff` command; also computed internally by `verify`/`replay`. |
+| Docker verification | ✅ Available | `run`/`verify`; hardened, network-disabled container. Not a hardened sandbox — see [SECURITY.md](SECURITY.md). |
+| Policy checks | ✅ Available | Deterministic JSON rules via `--policy`; no LLM involved. |
+| Provenance | ✅ Available | Resolved commits + image identity recorded in evidence. |
+| Replay | ✅ Available | `replay` re-runs from evidence and compares observable results. |
+| Signed evidence | ✅ Available | `sign` / `verify-signature`; key-based or keyless Cosign/Sigstore. |
+| Targeted Go tests | ✅ Available | `impact` / `--auto-test-go`; falls back to all packages when unsafe. |
+| Tracing | ✅ Available, opt-in | OpenTelemetry via `--otel-endpoint`; disabled by default. |
+| SARIF | ✅ Available | `sarif` command; GitHub code-scanning integration. |
+| Runtime observation | ✅ Available, opt-in | `--observe-runtime`; adds `SYS_PTRACE` only when enabled. |
+| Benchmarks | ✅ Available | `benchmark` command; 15 seeded fixture scenarios. |
+| Dashboard | ✅ Available, opt-in | `dashboard` command; loopback-only, read-only, no auth. |
+
+## Command reference
+
+The sections below document every command in detail: `version`, `diff`, `impact`, `run`, `verify`, `replay`, `sign` / `verify-signature`, `sarif`, `benchmark`, and `dashboard`.
+
+### Version command
+
+```sh
+./bin/patchproof version
+```
+
+Prints version, Git commit, build date, Go version, operating system, and architecture as JSON. Development builds (`go run`/plain `go build`) report `"version": "dev"`; release builds inject real values via linker flags (see the [Makefile](Makefile) and [.github/workflows/release.yml](.github/workflows/release.yml)).
+
+```json
+{
+  "version": "dev",
+  "commit": "none",
+  "build_date": "unknown",
+  "go_version": "go1.26.5",
+  "os": "darwin",
+  "arch": "arm64"
+}
+```
 
 ## Diff command
 
@@ -751,6 +855,14 @@ Skipped scenarios are excluded from these counts. The unsafe-change detection ra
 - Scenarios that require Docker or Cosign are skipped when those tools are unavailable, so a report generated in such an environment covers fewer scenarios than a full run.
 - Timing figures depend on host and container performance and are not directly comparable across machines or runs.
 
-PatchProof development continues.
+Committed results from real benchmark runs live under [benchmarks/results/](benchmarks/results/), one directory per released version.
 
-GitHub Actions integration test.
+## Further reading
+
+- [docs/architecture.md](docs/architecture.md) — how each stage of the pipeline works, with a full Mermaid diagram.
+- [docs/threat-model.md](docs/threat-model.md) — threats considered, current mitigations, and residual risk.
+- [docs/limitations.md](docs/limitations.md) — known limitations across every feature.
+- [docs/demo.md](docs/demo.md) — a runnable, ~2-minute demonstration.
+- [docs/adr/](docs/adr/) — architecture decision records for the project's more significant, hard-to-reverse design choices.
+- [docs/release-checklist.md](docs/release-checklist.md) — the maintainer checklist followed before every release.
+- [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md), [LICENSE](LICENSE).

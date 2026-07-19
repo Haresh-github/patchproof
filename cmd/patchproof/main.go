@@ -45,10 +45,12 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("expected a command (available: diff, run, verify, replay, sign, verify-signature, sarif, benchmark, dashboard)")
+		return errors.New("expected a command (available: diff, impact, run, verify, replay, sign, verify-signature, sarif, benchmark, dashboard, version)")
 	}
 
 	switch args[0] {
+	case "version":
+		return runVersionCommand(args[1:], stdout, stderr)
 	case "diff":
 		return runDiff(args[1:], stdout, stderr)
 	case "impact":
