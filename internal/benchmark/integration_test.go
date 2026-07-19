@@ -59,7 +59,7 @@ func patchproofTestBinary(t *testing.T) string {
 			return
 		}
 		binPath := filepath.Join(dir, "patchproof")
-		cmd := exec.Command("go", "build", "-o", binPath, "./cmd/patchproof")
+		cmd := exec.Command("go", "build", "-buildvcs=false", "-o", binPath, "./cmd/patchproof")
 		cmd.Dir = repoRoot
 		if output, buildErr := cmd.CombinedOutput(); buildErr != nil {
 			builtBinaryErr = fmt.Errorf("build patchproof binary: %w: %s", buildErr, string(output))
