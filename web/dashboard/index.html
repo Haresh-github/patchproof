@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PatchProof Verification History</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header>
+  <h1>PatchProof Verification History</h1>
+  <p class="scope-note">
+    Local, read-only dashboard. The server binds to a loopback address only
+    and has no authentication — loopback-only network access is the
+    security boundary. Verification stdout/stderr are never displayed here.
+  </p>
+</header>
+
+<section id="summary" class="summary-cards">
+  <div class="card">
+    <span class="card-label">Total runs</span>
+    <span id="summary-total" class="card-value">0</span>
+  </div>
+  <div class="card">
+    <span class="card-label">Passed</span>
+    <span id="summary-passed" class="card-value">0</span>
+  </div>
+  <div class="card">
+    <span class="card-label">Failed / blocked</span>
+    <span id="summary-failed" class="card-value">0</span>
+  </div>
+  <div class="card">
+    <span class="card-label">Policy failures</span>
+    <span id="summary-policy-failed" class="card-value">0</span>
+  </div>
+  <div class="card">
+    <span class="card-label">Runtime observed</span>
+    <span id="summary-runtime-observed" class="card-value">0</span>
+  </div>
+</section>
+
+<section id="warning-banner" class="warning-banner" hidden>
+  <span id="warning-text"></span>
+</section>
+
+<section class="controls">
+  <label for="status-filter">Status</label>
+  <select id="status-filter">
+    <option value="">All statuses</option>
+  </select>
+  <label for="search-input">Search</label>
+  <input type="search" id="search-input" placeholder="run ID, repository, commit&hellip;">
+</section>
+
+<section class="layout">
+  <div class="runs-panel">
+    <table id="runs-table">
+      <thead>
+        <tr>
+          <th>Created</th>
+          <th>Run ID</th>
+          <th>Repository</th>
+          <th>Status</th>
+          <th>Verification</th>
+          <th>Policy</th>
+          <th>Runtime</th>
+          <th>Replay</th>
+        </tr>
+      </thead>
+      <tbody id="runs-table-body"></tbody>
+    </table>
+    <p id="empty-state" hidden>No runs found.</p>
+  </div>
+
+  <div class="detail-panel">
+    <div id="detail-placeholder">Select a run above to view its details.</div>
+    <div id="detail-content" hidden>
+      <section id="section-overview" class="detail-section"></section>
+      <section id="section-git-provenance" class="detail-section"></section>
+      <section id="section-changed-files" class="detail-section"></section>
+      <section id="section-docker-verification" class="detail-section"></section>
+      <section id="section-policy" class="detail-section"></section>
+      <section id="section-impact" class="detail-section"></section>
+      <section id="section-runtime-observation" class="detail-section"></section>
+      <section id="section-replay" class="detail-section"></section>
+      <section id="section-telemetry" class="detail-section"></section>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <p>
+    PatchProof verification stdout and stderr are intentionally never
+    rendered in this dashboard. Exit codes and status values are shown
+    instead. To clear local history, delete the configured history
+    directory's contents.
+  </p>
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

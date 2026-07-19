@@ -20,3 +20,6 @@ go.work.sum
 evidence.json
 *.sigstore.json
 *.key
+
+# Local verification-history archive used by the dashboard command
+/.patchproof/
