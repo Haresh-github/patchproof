@@ -668,6 +668,43 @@ A separate workflow at [.github/workflows/sign-evidence.yml](.github/workflows/s
 - Signed evidence proves integrity and signer identity, not that the verified code is automatically safe.
 - SARIF results do not carry line-level locations; see [Current limitations](#current-limitations) under SARIF reporting.
 
+## Benchmark suite
+
+PatchProof includes a reproducible benchmark and seeded scenario suite that runs the existing `verify` (and `sign` / `verify-signature`) workflows against small, harmless, self-contained fixture repositories with known-good and known-bad changes. See [benchmarks/README.md](benchmarks/README.md) for the fixture layout and manifest schema.
+
+```sh
+go run ./cmd/patchproof benchmark \
+  --manifest benchmarks/manifest.json \
+  --image patchproof/go-observer:local \
+  --output benchmark-results.json \
+  --report benchmark-report.md
+```
+
+The command exits `0` only when every non-skipped scenario matched its expected outcome. Scenarios whose required tool (Docker or Cosign) is unavailable are skipped, not scored as failures.
+
+### Scenarios
+
+Four "safe" scenarios are expected to pass: a documentation-only change, a safe behavior-preserving Go refactor with existing test coverage, a Go source change with a matching test-file change, and a harmless dependency-free feature added with its own tests.
+
+Eleven "unsafe or failing" scenarios are expected to be blocked or to fail: a Go source change without a matching test-file change; a change adding a file under `.github/workflows/`; a Go source change that breaks an existing test; a test that exceeds its configured timeout; a change with an excessive number of changed files; a change that spawns a child process; a change that accesses a workspace file at runtime; a change that attempts a network connection while the container network is disabled; a syntactically malformed policy file; a signed evidence bundle tampered with after signing; and a `go.mod` change that both triggers a full-test-suite fallback and is blocked by policy.
+
+### Metric definitions
+
+For a given scenario, "blocked" means PatchProof's overall status was anything other than `passed`:
+
+- **True positive**: an unsafe scenario that was blocked.
+- **True negative**: a safe scenario that passed.
+- **False positive**: a safe scenario that was blocked.
+- **False negative**: an unsafe scenario that passed.
+
+Skipped scenarios are excluded from these counts. The unsafe-change detection rate, safe-change pass rate, and false-positive rate derived from them describe how reliably this specific, hand-authored fixture suite is classified by PatchProof. **They are not a measure of general-purpose model or tool accuracy against real-world changes.**
+
+### Limitations
+
+- This benchmark exercises a small, hand-authored set of fixtures; it is not a statistically representative sample of real-world changes.
+- Scenarios that require Docker or Cosign are skipped when those tools are unavailable, so a report generated in such an environment covers fewer scenarios than a full run.
+- Timing figures depend on host and container performance and are not directly comparable across machines or runs.
+
 PatchProof development continues.
 
 GitHub Actions integration test.

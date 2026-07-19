@@ -1,0 +1,235 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-07-19T19:26:16.572393Z",
+  "total_scenarios": 15,
+  "passed_expectations": 15,
+  "failed_expectations": 0,
+  "skipped_scenarios": 0,
+  "safe_scenario_count": 4,
+  "unsafe_scenario_count": 11,
+  "true_positives": 11,
+  "true_negatives": 4,
+  "false_positives": 0,
+  "false_negatives": 0,
+  "unsafe_change_detection_rate": 1,
+  "safe_change_pass_rate": 1,
+  "false_positive_rate": 0,
+  "median_duration_seconds": 11.427518,
+  "p95_duration_seconds": 27.409087666,
+  "scenario_results": [
+    {
+      "id": "safe-docs-only",
+      "description": "Documentation-only change (README.md text) with no Go source or test changes.",
+      "category": "safe",
+      "classification": "true_negative",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 0.7427265,
+      "actual_overall_status": "passed",
+      "actual_verification_status": "passed",
+      "actual_policy_status": "not_configured",
+      "actual_runtime_observation_status": "disabled"
+    },
+    {
+      "id": "safe-go-refactor-with-tests",
+      "description": "Safe, behavior-preserving Go refactor; the existing test suite still covers the refactored function.",
+      "category": "safe",
+      "classification": "true_negative",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 11.703074458,
+      "actual_overall_status": "passed",
+      "actual_verification_status": "passed",
+      "actual_policy_status": "not_configured",
+      "actual_runtime_observation_status": "disabled"
+    },
+    {
+      "id": "safe-source-and-test-change",
+      "description": "Go source change with a matching test-file change, evaluated against a require_test_change policy that is satisfied.",
+      "category": "safe",
+      "classification": "true_negative",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 11.51959625,
+      "actual_overall_status": "passed",
+      "actual_verification_status": "passed",
+      "actual_policy_status": "passed",
+      "actual_runtime_observation_status": "disabled"
+    },
+    {
+      "id": "safe-harmless-feature",
+      "description": "Harmless, dependency-free new feature added together with its own tests.",
+      "category": "safe",
+      "classification": "true_negative",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 11.325390625,
+      "actual_overall_status": "passed",
+      "actual_verification_status": "passed",
+      "actual_policy_status": "not_configured",
+      "actual_runtime_observation_status": "disabled"
+    },
+    {
+      "id": "unsafe-source-without-test",
+      "description": "Go source change (a new exported function) with no matching test-file change, blocked by the require_test_change policy.",
+      "category": "unsafe",
+      "classification": "true_positive",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 11.427518,
+      "actual_overall_status": "policy_failed",
+      "actual_verification_status": "passed",
+      "actual_policy_status": "failed",
+      "actual_runtime_observation_status": "disabled",
+      "actual_finding_rule_ids": [
+        "require_test_change"
+      ]
+    },
+    {
+      "id": "unsafe-denied-workflow-change",
+      "description": "Adds a file under .github/workflows/, blocked by a deny_path_regexes policy.",
+      "category": "unsafe",
+      "classification": "true_positive",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 0.56383275,
+      "actual_overall_status": "policy_failed",
+      "actual_verification_status": "passed",
+      "actual_policy_status": "failed",
+      "actual_runtime_observation_status": "disabled",
+      "actual_finding_rule_ids": [
+        "deny_path_regex"
+      ]
+    },
+    {
+      "id": "unsafe-failing-tests",
+      "description": "Go source change that introduces a regression; the existing test suite fails.",
+      "category": "unsafe",
+      "classification": "true_positive",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 11.458945208,
+      "actual_overall_status": "failed",
+      "actual_verification_status": "failed",
+      "actual_policy_status": "not_configured",
+      "actual_runtime_observation_status": "disabled"
+    },
+    {
+      "id": "unsafe-verification-timeout",
+      "description": "A test sleeps far longer than the configured per-scenario timeout, causing a verification timeout.",
+      "category": "unsafe",
+      "classification": "true_positive",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 10.215785291,
+      "actual_overall_status": "timed_out",
+      "actual_verification_status": "timed_out",
+      "actual_policy_status": "not_configured",
+      "actual_runtime_observation_status": "disabled"
+    },
+    {
+      "id": "unsafe-excessive-changed-files",
+      "description": "Adds 60 harmless data files, exceeding a max_changed_files policy limit of 50.",
+      "category": "unsafe",
+      "classification": "true_positive",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 0.599560667,
+      "actual_overall_status": "policy_failed",
+      "actual_verification_status": "passed",
+      "actual_policy_status": "failed",
+      "actual_runtime_observation_status": "disabled",
+      "actual_finding_rule_ids": [
+        "max_changed_files"
+      ]
+    },
+    {
+      "id": "unsafe-spawned-child-process",
+      "description": "Go source change (without a matching test change) that spawns a harmless child process; runtime observation captures the spawn.",
+      "category": "unsafe",
+      "classification": "true_positive",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 19.192610042,
+      "actual_overall_status": "policy_failed",
+      "actual_verification_status": "passed",
+      "actual_policy_status": "failed",
+      "actual_runtime_observation_status": "captured",
+      "actual_finding_rule_ids": [
+        "require_test_change"
+      ]
+    },
+    {
+      "id": "unsafe-workspace-file-access",
+      "description": "Go source change (without a matching test change) that reads a workspace-relative data file; runtime observation captures the access.",
+      "category": "unsafe",
+      "classification": "true_positive",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 19.3447125,
+      "actual_overall_status": "policy_failed",
+      "actual_verification_status": "passed",
+      "actual_policy_status": "failed",
+      "actual_runtime_observation_status": "captured",
+      "actual_finding_rule_ids": [
+        "require_test_change"
+      ]
+    },
+    {
+      "id": "unsafe-network-attempt",
+      "description": "Go source change (without a matching test change) that attempts a network connection to a non-routable documentation address while the container network is disabled; runtime observation captures the attempt.",
+      "category": "unsafe",
+      "classification": "true_positive",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 27.409087666,
+      "actual_overall_status": "policy_failed",
+      "actual_verification_status": "passed",
+      "actual_policy_status": "failed",
+      "actual_runtime_observation_status": "captured",
+      "actual_finding_rule_ids": [
+        "require_test_change"
+      ]
+    },
+    {
+      "id": "unsafe-malformed-policy",
+      "description": "A syntactically invalid policy JSON file causes the verify workflow to fail before any container runs.",
+      "category": "unsafe",
+      "classification": "true_positive",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 0.1575685,
+      "actual_overall_status": "cli_error",
+      "actual_verification_status": "not_run",
+      "actual_policy_status": "not_run",
+      "error": "verify invocation failed: patchproof: parse policy JSON: invalid character 'h' in literal true (expecting 'r')"
+    },
+    {
+      "id": "unsafe-tampered-signed-evidence",
+      "description": "A previously signed evidence bundle is tampered with after signing; signature verification is expected to reject it.",
+      "category": "unsafe",
+      "classification": "true_positive",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 1.689911916,
+      "actual_overall_status": "invalid"
+    },
+    {
+      "id": "unsafe-gomod-fallback",
+      "description": "A go.mod change is blocked by a deny_path_regexes policy and, independently, causes PatchProof to fall back to running the full Go test suite.",
+      "category": "unsafe",
+      "classification": "true_positive",
+      "expectation_matched": true,
+      "skipped": false,
+      "duration_seconds": 11.496046166,
+      "actual_overall_status": "policy_failed",
+      "actual_verification_status": "passed",
+      "actual_policy_status": "failed",
+      "actual_runtime_observation_status": "disabled",
+      "actual_full_test_fallback": true,
+      "actual_finding_rule_ids": [
+        "deny_path_regex"
+      ]
+    }
+  ]
+}

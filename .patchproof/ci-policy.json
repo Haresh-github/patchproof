@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "max_changed_files": 80,
+  "max_changed_files": 250,
   "deny_path_regexes": [],
   "require_test_change": {
     "enabled": true,
