@@ -1,0 +1,14 @@
+name: example-fixture
+
+# This file is a harmless, inert benchmark fixture. It is never registered
+# with any Git hosting provider and is never executed as a real workflow;
+# it only exists so the "unsafe-denied-workflow-change" benchmark scenario
+# has a path matching the deny_path_regexes policy check below.
+on:
+  workflow_dispatch: {}
+
+jobs:
+  noop:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "this fixture file is never executed by any CI system"

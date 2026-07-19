@@ -45,7 +45,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("expected a command (available: diff, run, verify, replay, sign, verify-signature, sarif)")
+		return errors.New("expected a command (available: diff, run, verify, replay, sign, verify-signature, sarif, benchmark)")
 	}
 
 	switch args[0] {
@@ -65,6 +65,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runVerifySignature(args[1:], stdout, stderr)
 	case "sarif":
 		return runSarif(args[1:], stdout, stderr)
+	case "benchmark":
+		return runBenchmark(args[1:], stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
