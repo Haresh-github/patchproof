@@ -1,0 +1,207 @@
+:root {
+  color-scheme: light dark;
+  --border-color: #d0d5dd;
+  --muted-color: #5b6472;
+  --bg-color: #ffffff;
+  --panel-bg: #f7f8fa;
+  --accent: #2452c9;
+  --danger: #b3261e;
+  --ok: #1b7f3a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  margin: 0;
+  padding: 0 1.5rem 2rem;
+  background: var(--bg-color);
+  color: #1a1d21;
+}
+
+header {
+  padding: 1.5rem 0 1rem;
+  border-bottom: 1px solid var(--border-color);
+  margin-bottom: 1.25rem;
+}
+
+header h1 {
+  margin: 0 0 0.4rem;
+  font-size: 1.4rem;
+}
+
+.scope-note {
+  margin: 0;
+  color: var(--muted-color);
+  font-size: 0.85rem;
+  max-width: 60rem;
+}
+
+.summary-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.card {
+  background: var(--panel-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 0.6rem 1rem;
+  min-width: 8rem;
+  display: flex;
+  flex-direction: column;
+}
+
+.card-label {
+  font-size: 0.75rem;
+  color: var(--muted-color);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.card-value {
+  font-size: 1.4rem;
+  font-weight: 600;
+}
+
+.warning-banner {
+  background: #fff4e5;
+  border: 1px solid #f0b429;
+  border-radius: 6px;
+  padding: 0.5rem 0.8rem;
+  margin-bottom: 1rem;
+  font-size: 0.9rem;
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.controls label {
+  font-size: 0.85rem;
+  color: var(--muted-color);
+}
+
+.controls select,
+.controls input {
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  font-size: 0.9rem;
+}
+
+.controls input {
+  flex: 1;
+  min-width: 12rem;
+}
+
+.layout {
+  display: flex;
+  gap: 1rem;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.runs-panel {
+  flex: 1 1 32rem;
+  min-width: 20rem;
+  overflow-x: auto;
+}
+
+.detail-panel {
+  flex: 1 1 28rem;
+  min-width: 20rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 1rem;
+  background: var(--panel-bg);
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.85rem;
+}
+
+th, td {
+  text-align: left;
+  padding: 0.4rem 0.5rem;
+  border-bottom: 1px solid var(--border-color);
+  white-space: nowrap;
+}
+
+tbody tr {
+  cursor: pointer;
+}
+
+tbody tr:hover {
+  background: var(--panel-bg);
+}
+
+tbody tr.selected {
+  background: #e4ebfc;
+}
+
+#empty-state {
+  color: var(--muted-color);
+  font-size: 0.9rem;
+}
+
+.detail-section {
+  margin-bottom: 1rem;
+}
+
+.detail-section h2 {
+  font-size: 1rem;
+  margin: 0 0 0.4rem;
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: 0.2rem;
+}
+
+.detail-section .unavailable {
+  color: var(--muted-color);
+  font-style: italic;
+  font-size: 0.85rem;
+}
+
+.kv-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.15rem 0.75rem;
+  font-size: 0.85rem;
+}
+
+.kv-list dt {
+  color: var(--muted-color);
+}
+
+.kv-list dd {
+  margin: 0;
+  word-break: break-word;
+}
+
+.status-passed, .status-matched {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.status-failed, .status-policy_failed, .status-timed_out, .status-mismatched, .status-replay_failed, .status-runner_error {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+footer {
+  margin-top: 2rem;
+  border-top: 1px solid var(--border-color);
+  padding-top: 1rem;
+  color: var(--muted-color);
+  font-size: 0.8rem;
+}

@@ -668,6 +668,52 @@ A separate workflow at [.github/workflows/sign-evidence.yml](.github/workflows/s
 - Signed evidence proves integrity and signer identity, not that the verified code is automatically safe.
 - SARIF results do not carry line-level locations; see [Current limitations](#current-limitations) under SARIF reporting.
 
+## Local verification-history dashboard (optional)
+
+PatchProof can optionally archive a read-only copy of each `verify`/`replay` evidence report to a local directory, and serve a small local web dashboard for browsing that history. Both features are disabled unless explicitly enabled and involve no network access beyond the local loopback interface.
+
+### Archiving evidence with `--history-dir`
+
+Pass `--history-dir` to `verify` or `replay` to archive an exact copy of the evidence file that command already wrote, keyed by its run ID:
+
+```sh
+go run ./cmd/patchproof verify \
+  --repo . --base main --head HEAD \
+  --image golang:1.26 --auto-test-go \
+  --output evidence.json \
+  --history-dir .patchproof/history
+```
+
+- Archival is a no-op unless `--history-dir` is set; existing `verify`/`replay` behavior and output are unchanged otherwise.
+- Archival happens only after the evidence file has been written successfully, and archives the exact bytes already written to `--output`.
+- Writes are atomic (temp file plus rename) and each run is stored as `run-<run_id>.json` inside the history directory.
+- Re-running with the same run ID and identical evidence bytes is a no-op; archiving a different report under an already-used run ID is treated as an error rather than silently overwriting history.
+- The history directory is local to the machine running PatchProof and is not uploaded, transmitted, or included in any Git commit. To clear history, delete the contents of the history directory.
+
+### Running the dashboard
+
+```sh
+go run ./cmd/patchproof dashboard --history-dir .patchproof/history --listen 127.0.0.1:8080
+```
+
+Then open `http://127.0.0.1:8080` in a browser. The dashboard is a stdlib-only `net/http` server with a vanilla HTML/CSS/JS frontend (no frameworks, CDNs, or Node build step); all assets are embedded in the `patchproof` binary via `go:embed`.
+
+- `--history-dir` is required and must point at a directory populated by `--history-dir` archival above.
+- `--listen` defaults to `127.0.0.1:8080` and must be a loopback address (`127.0.0.1`, `::1`, or `localhost`); non-loopback addresses such as `0.0.0.0` are rejected before the server starts, since the dashboard has no authentication.
+- The server exposes three read-only JSON endpoints, none of which accept arbitrary file system paths: `GET /api/health`, `GET /api/runs` (summaries of all archived runs), and `GET /api/runs/{run_id}` (detail for one run, resolved only through a validated run ID, never a client-supplied path).
+
+The dashboard UI shows summary counts and a sortable, filterable table of archived runs (status filter and text search), and a per-run detail view with the following sections, each showing "Not available for this run" when the corresponding evidence section is absent: overview, Git provenance, changed files, Docker verification, policy evaluation, impact analysis, runtime observation, replay comparison, and telemetry.
+
+### Privacy and security in the dashboard
+
+The dashboard never renders or exposes: host file system paths (only the repository's base directory name is shown), home directory paths, credentials, environment variables, tokens or private keys, Git remote URLs with embedded credentials, raw strace/runtime-observation data, OpenTelemetry exporter endpoints, or Cosign key paths. Command **stdout/stderr are never rendered** — only the exit code and status are shown. Every response carries a strict `Content-Security-Policy` (no remote scripts, styles, or frames), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`.
+
+### Dashboard limitations
+
+- The dashboard has no authentication or authorization; its only security boundary is binding strictly to a loopback address. Do not expose it beyond localhost (for example, via a reverse proxy) without adding your own authentication.
+- The dashboard is read-only; it cannot trigger, cancel, or modify verification runs.
+- History archival and the dashboard are both local-only features with no remote storage or transmission of evidence data.
+
 ## Benchmark suite
 
 PatchProof includes a reproducible benchmark and seeded scenario suite that runs the existing `verify` (and `sign` / `verify-signature`) workflows against small, harmless, self-contained fixture repositories with known-good and known-bad changes. See [benchmarks/README.md](benchmarks/README.md) for the fixture layout and manifest schema.

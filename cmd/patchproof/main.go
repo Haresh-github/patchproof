@@ -45,7 +45,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("expected a command (available: diff, run, verify, replay, sign, verify-signature, sarif, benchmark)")
+		return errors.New("expected a command (available: diff, run, verify, replay, sign, verify-signature, sarif, benchmark, dashboard)")
 	}
 
 	switch args[0] {
@@ -67,6 +67,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runSarif(args[1:], stdout, stderr)
 	case "benchmark":
 		return runBenchmark(args[1:], stdout, stderr)
+	case "dashboard":
+		return runDashboard(args[1:], stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -304,6 +306,7 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 	timeout := flags.Duration("timeout", 2*time.Minute, "timeout for the container command")
 	output := flags.String("output", "", "path to write verification evidence JSON")
 	policyPath := flags.String("policy", "", "optional path to a JSON policy file")
+	historyDir := registerHistoryDirFlag(flags)
 	observeRuntime := registerRuntimeObservationFlag(flags)
 	otel := registerOtelFlags(flags)
 	if err := flags.Parse(args); err != nil {
@@ -607,6 +610,10 @@ func runVerify(args []string, stdout, stderr io.Writer) (retErr error) {
 	}
 	writeSpan.End()
 
+	if archiveErr := archiveEvidenceToHistory(*historyDir, *output, report.RunID); archiveErr != nil {
+		return archiveErr
+	}
+
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(report); err != nil {
@@ -631,6 +638,7 @@ func runReplay(args []string, stdout, stderr io.Writer) (retErr error) {
 	repo := flags.String("repo", ".", "path to the Git repository")
 	evidencePath := flags.String("evidence", "", "path to a previous verification evidence file")
 	output := flags.String("output", "", "path to write replay evidence JSON")
+	historyDir := registerHistoryDirFlag(flags)
 	otel := registerOtelFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -948,6 +956,10 @@ func runReplay(args []string, stdout, stderr io.Writer) (retErr error) {
 		return fmt.Errorf("write evidence report: %w", err)
 	}
 	writeSpan.End()
+
+	if archiveErr := archiveEvidenceToHistory(*historyDir, *output, replayReport.RunID); archiveErr != nil {
+		return archiveErr
+	}
 
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
