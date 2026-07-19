@@ -1,0 +1,131 @@
+name: Release
+
+# Triggers on version tags (v*.*.*) and supports a manual workflow_dispatch
+# run. workflow_dispatch never publishes a GitHub release unless it is run
+# against an existing tag ref AND the publish_release input is explicitly
+# set to true — see the "Create GitHub release" step condition below.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: >-
+          Publish a GitHub release from this run. Only takes effect when
+          this workflow is run against an existing tag ref; ignored
+          otherwise.
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  BINARY_NAME: patchproof
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout complete history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting
+        run: |
+          if [ -n "$(gofmt -l .)" ]; then
+            echo "gofmt check failed"
+            gofmt -l .
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run go test
+        run: go test ./...
+
+      - name: Determine release metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0.0-dev"
+          fi
+          commit="$(git rev-parse --short HEAD)"
+          build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${build_date}" >> "$GITHUB_OUTPUT"
+
+      - name: Build release binaries
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          BUILD_DATE: ${{ steps.meta.outputs.build_date }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ldflags="-X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}"
+
+          targets=(
+            "darwin arm64"
+            "darwin amd64"
+            "linux amd64"
+            "linux arm64"
+          )
+
+          for target in "${targets[@]}"; do
+            read -r goos goarch <<< "${target}"
+            archive_name="${BINARY_NAME}_${VERSION}_${goos}_${goarch}"
+            stage_dir="dist/${archive_name}"
+            mkdir -p "${stage_dir}"
+
+            echo "Building ${goos}/${goarch}..."
+            GOOS="${goos}" GOARCH="${goarch}" CGO_ENABLED=0 \
+              go build -trimpath -ldflags "${ldflags}" -o "${stage_dir}/${BINARY_NAME}" ./cmd/patchproof
+
+            tar -C dist -czf "dist/${archive_name}.tar.gz" "${archive_name}"
+            rm -rf "${stage_dir}"
+          done
+
+      - name: Generate SHA-256 checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          shasum -a 256 ./*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: patchproof-release-artifacts
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Create GitHub release
+        if: >-
+          github.ref_type == 'tag' &&
+          (github.event_name == 'push' ||
+           (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "${GITHUB_REF_NAME}" \
+            dist/*.tar.gz dist/SHA256SUMS \
+            --title "PatchProof ${GITHUB_REF_NAME}" \
+            --generate-notes
